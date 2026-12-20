@@ -28,10 +28,16 @@ impl Plugin for CodecPlugin {
     }
 }
 
+/// The application, as it declares itself (wbs_plugin::shape): its name, model, domain and the MXL flows it makes.
+///
+/// Why: the SDP and the NMOS senders tag each flow with its app, its domain and the domain's shape.
+pub static APP: wbs_plugin::shape::App = wbs_plugin::shape::App { name: "CODEC", model: "M429", domain: wbs_plugin::shape::Domain::Moip, flows: &["wbs-codec-rx-"] };
+
 /// Registers the CODEC LINK plugin and its signal path, and starts the links that codec.json has on.
 ///
 /// Why: the Tap host calls it once at the start. Without it, /api/codec does not exist.
 pub fn plug() {
+    wbs_plugin::shape::declare(&APP);
     wbs_plugin::register(&CodecPlugin);
     wbs_plugin::path::provide(hop);
     crate::start();
@@ -139,5 +145,12 @@ mod tests {
         assert!(p.get("/api/other", "").is_none());
         assert!(p.post("/api/other", "{}").is_none());
         assert!(matches!(p.post("/api/codec", r#"{"link": 99}"#), Some(Ok(wbs_plugin::Reply::Json(400, _)))));
+    }
+
+    #[test]
+    fn declares_itself() {
+        wbs_plugin::shape::declare(&super::APP);
+        let a = wbs_plugin::shape::app_of("wbs-codec-rx-3").expect("wbs-codec-rx-3 has its app");
+        assert_eq!((a.name, a.domain), ("CODEC", wbs_plugin::shape::Domain::Moip));
     }
 }
