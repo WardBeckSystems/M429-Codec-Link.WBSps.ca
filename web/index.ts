@@ -243,9 +243,9 @@ export class CodecView {
           value: `preset ${preset}`, label: `PRESET ${preset} ${link.tx.presets?.[presetIndex] ?? ''}`.trim(), title: `PRESET ${preset} (A/85 7.4): dialnorm ${link.tx.presets?.[presetIndex] ?? '?'}; DIALNORM n then sets it` })),
         ...Array.from({ length: 31 }, (_, offset) => 31 - offset).map((dialnorm) => ({
           value: `dn ${dialnorm}`, label: `DIALNORM ${dialnorm}`, title: `dialnorm ${dialnorm}: the content is at −${dialnorm} LKFS${dialnorm === 24 ? ' (A/85 target)' : ''}` }))] : [];
-      this.menu(mouseEvent, formatKey, [...choices, ...dialnormChoices], `${link.tx.codec} ${link.tx.kbps}`, (choice) => {
-        const [choice, setting] = choice.split(' ');
-        codec.set({ link: linkNumber, tx: choice === 'dn' ? { dialnorm: +setting! } : choice === 'mode' ? { dialmode: setting as 'fixed' | 'agile' } : choice === 'preset' ? { preset: setting as 'A' } : { codec: choice as CodecName, kbps: +setting! } });
+      this.menu(mouseEvent, formatKey, [...choices, ...dialnormChoices], `${link.tx.codec} ${link.tx.kbps}`, (picked) => {
+        const [kind, setting] = picked.split(' ');
+        codec.set({ link: linkNumber, tx: kind === 'dn' ? { dialnorm: +setting! } : kind === 'mode' ? { dialmode: setting as 'fixed' | 'agile' } : kind === 'preset' ? { preset: setting as 'A' } : { codec: kind as CodecName, kbps: +setting! } });
       }, `LINK ${linkNumber} format`);
       return;
     }
