@@ -253,6 +253,16 @@ pub(crate) fn post(d: &Map<String, Value>) -> Result<Value, String> {
     Ok(status())
 }
 
+/// Gives the settings of link `n` (1 …) and whether its receive side has audio now (None: no such link).
+///
+/// Why: the signal path of `wbs-codec-rx-<n>` (plugin.rs hop) is told from the settings in use and the live lamp.
+pub(crate) fn rx_now(n: usize) -> Option<(LinkCfg, bool)> {
+    let all = lock();
+    let l = all.get(n.checked_sub(1)?)?;
+    let live = l.rx.is_some() && l.rx_stats.lock().is_ok_and(|s| s.live);
+    Some((l.cfg.clone(), live))
+}
+
 /// Gives one device for each link that is on. Why: /api/plugins, IS-12 and the schematic list the links.
 pub(crate) fn devices() -> Vec<wbs_plugin::Device> {
     lock()
