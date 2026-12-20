@@ -1,9 +1,9 @@
 /*! Copyright (c) 2016 Tony Kuzub, contributor and maintainer (i@like.audio). Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Ward-Beck Systems is a trademark (Ward-Beck.com - Ward-Beck.ca). */
 /**
- * The state of the CODEC rack in the XTM: a copy of GET /api/codec, and the POSTs that change a link.
+ * The state of the CODEC rack in the XTM (Ward-Beck XTM console): a copy of GET /api/codec, and the POSTs that change a link.
  *
  * Why a separate file: the face (index.ts) draws the rack, and this file talks to the Tap. The Tap runs the links
- * (this repo's rust/): each link's send side codes a flow to a far address, its receive side writes
+ * (this repository's rust/): each link's send side codes a flow to a far address, its receive side writes
  * `wbs-codec-rx-<n>`.
  */
 
@@ -24,10 +24,10 @@ export interface SideStats {
   dialnorm_now?: number | null;
 }
 /** The send side of a link. Why: the SEND half of an M429 module is drawn from it. */
-export interface LinkTx {
+export interface LinkTransmit {
   on: boolean; src: string; codec: CodecName; transport: TransportName; kbps: number; host: string; port: number;
   mount: string; has_password: boolean; ttl: number;
-  /** AC-3: dialnorm 1–31 (ATSC A/52 5.4.2.8), 24 by default (A/85 section 6) */
+  /** AC-3: dialnorm 1–31 (ATSC (Advanced Television Systems Committee) A/52 5.4.2.8), 24 by default (A/85 section 6) */
   dialnorm: number;
   /** AC-3: FIXED (A/85 7.3), PRESET (7.4: one of four, switched by automation) or AGILE (7.5: it follows the M437
    *  PROGRAMME loudness of the input) */
@@ -38,12 +38,12 @@ export interface LinkTx {
   stats: SideStats;
 }
 /** The receive side of a link. Why: the RECEIVE half of an M429 module is drawn from it. */
-export interface LinkRx {
+export interface LinkReceive {
   on: boolean; codec: CodecName; transport: TransportName; port: number; group: string; url: string; jitter_ms: number;
   flow: string; stats: SideStats;
 }
 /** One link, one M429 module. */
-export interface Link { n: number; name: string; tx: LinkTx; rx: LinkRx }
+export interface Link { n: number; name: string; tx: LinkTransmit; rx: LinkReceive }
 /** The whole reply of GET /api/codec. Why: the face reads all its values from this one object. */
 export interface CodecLinks { model: string; links: Link[]; kbps: number[]; gstreamer: { launch: string; missing: string[] } }
 
@@ -56,12 +56,12 @@ const quiet = (): SideStats => ({ running: false, live: false, error: '', packet
 /** Gives the rack before the first reply, and when the Tap does not answer: every link at its default. */
 export const fresh = (): CodecLinks => ({
   model: 'M429',
-  links: Array.from({ length: LINKS }, (_, k) => {
-    const port = 5200 + 2 * k;
+  links: Array.from({ length: LINKS }, (_, linkIndex) => {
+    const port = 5200 + 2 * linkIndex;
     return {
-      n: k + 1, name: '',
+      n: linkIndex + 1, name: '',
       tx: { on: false, src: '', codec: 'opus' as const, transport: 'rtp' as const, kbps: 128, host: '', port, mount: '/live', has_password: false, ttl: 16, dialnorm: 24, dialmode: 'fixed' as const, stats: quiet() },
-      rx: { on: false, codec: 'opus' as const, transport: 'rtp' as const, port, group: '', url: '', jitter_ms: 60, flow: `wbs-codec-rx-${k + 1}`, stats: quiet() },
+      rx: { on: false, codec: 'opus' as const, transport: 'rtp' as const, port, group: '', url: '', jitter_ms: 60, flow: `wbs-codec-rx-${linkIndex + 1}`, stats: quiet() },
     };
   }),
   kbps: [32, 48, 64, 96, 128, 160, 192, 256, 320],
@@ -71,17 +71,17 @@ export const fresh = (): CodecLinks => ({
 /** A change to one link: `{link, name?, tx?: {…}, rx?: {…}}`, as POST /api/codec takes it. */
 export interface LinkChange {
   link: number; name?: string;
-  tx?: Partial<Omit<LinkTx, 'stats' | 'has_password'>> & { password?: string };
-  rx?: Partial<Omit<LinkRx, 'stats' | 'flow'>>;
+  tx?: Partial<Omit<LinkTransmit, 'stats' | 'has_password'>> & { password?: string };
+  rx?: Partial<Omit<LinkReceive, 'stats' | 'flow'>>;
 }
 
 /**
- * Polls GET /api/codec each 200 ms while the rack shows, and sends changes with POST /api/codec.
+ * Polls GET /api/codec each 200 milliseconds while the rack shows, and sends changes with POST /api/codec.
  *
  * Why: the face shows each link's state and levels. The polls stop when the rack is hidden ("lazy off screen").
  */
 class CodecState {
-  a: CodecLinks = fresh();
+  state: CodecLinks = fresh();
   online = false;
   /** The last error of a POST (a bad address): shown once on the module, until the next change. */
   refused: Record<number, string> = {};
@@ -92,34 +92,34 @@ class CodecState {
   private busy = false;
 
   /** Adds a listener for a change other than the levels. Why: the face draws the rack again only then. */
-  onChange(cb: () => void): () => void { this.listeners.add(cb); return () => this.listeners.delete(cb); }
+  onChange(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   /** Adds a listener that runs after each poll. Why: the meters move with each poll. */
-  onLevels(cb: () => void): () => void { this.meters.add(cb); return () => this.meters.delete(cb); }
+  onLevels(listener: () => void): () => void { this.meters.add(listener); return () => this.meters.delete(listener); }
   /** Calls each change listener. Why: one place tells the face to draw the rack again. */
-  private emit(): void { this.listeners.forEach((cb) => cb()); }
-  /** Polls only while `el` shows on the screen. Why: hidden views must not load the Tap. */
-  watch(el: Element): void { this.timer.watch(el); }
+  private emit(): void { this.listeners.forEach((listener) => listener()); }
+  /** Polls only while `element` shows on the screen. Why: hidden views must not load the Tap. */
+  watch(element: Element): void { this.timer.watch(element); }
 
   /**
    * Gets GET /api/codec once. When the Tap does not answer, the rack goes to its defaults and offline.
    *
-   * Why: the timer calls this each 200 ms. `busy` stops a second poll while one is open.
+   * Why: the timer calls this each 200 milliseconds. `busy` stops a second poll while one is open.
    */
   async poll(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     try {
-      this.a = await (await fetch(`${DAEMON}/api/codec`, { cache: 'no-store' })).json();
+      this.state = await (await fetch(`${DAEMON}/api/codec`, { cache: 'no-store' })).json();
       this.online = true;
     } catch {
-      if (this.online) { this.online = false; this.a = fresh(); this.shape = ''; this.emit(); }
+      if (this.online) { this.online = false; this.state = fresh(); this.shape = ''; this.emit(); }
       return;
     } finally { this.busy = false; }
     // The shape leaves out what moves all the time; the face draws the rack again only when the shape changes.
     const moving = new Set(['dbfs', 'kbps_now', 'packets', 'buffer_ms', 'net_jitter_ms', 'loss', 'lost', 'late', 'concealed']);
-    const shape = JSON.stringify(this.a, (k, v) => (moving.has(k) ? undefined : v));
+    const shape = JSON.stringify(this.state, (key, value) => (moving.has(key) ? undefined : value));
     if (shape !== this.shape) { this.shape = shape; this.emit(); }
-    this.meters.forEach((cb) => cb());
+    this.meters.forEach((listener) => listener());
   }
 
   /**
@@ -131,10 +131,10 @@ class CodecState {
     if (!this.online) return;
     delete this.refused[change.link];
     void fetch(`${DAEMON}/api/codec`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) })
-      .then(async (r) => {
-        const v = await r.json().catch(() => null);
-        if (r.ok && v?.links) this.a = v;
-        else this.refused[change.link] = String(v?.error ?? v?.refused ?? `refused (${r.status})`);
+      .then(async (response) => {
+        const reply = await response.json().catch(() => null);
+        if (response.ok && reply?.links) this.state = reply;
+        else this.refused[change.link] = String(reply?.error ?? reply?.refused ?? `refused (${response.status})`);
       })
       .catch(() => {})
       .finally(() => { this.shape = ''; this.emit(); void this.poll(); });

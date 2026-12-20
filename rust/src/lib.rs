@@ -1,13 +1,13 @@
 // Copyright (c) 2016 Tony Kuzub, contributor and maintainer (i@like.audio). Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Ward-Beck Systems is a trademark (Ward-Beck.com - Ward-Beck.ca).
-//! M429 CODEC LINK (crate wbs-codec): MP3, AAC and Opus to and from one far address over the internet.
+//! M429 CODEC LINK (crate wbs-codec): MP3, AAC (Advanced Audio Coding) and Opus to and from one far address over the internet.
 //!
-//! Why: the user asked for it (XTM.WBSps.ca#123, the DSP audit of 2026-12-13): a remote commentary position, a
-//! return feed to the studio, an IFB over the internet, a stream to a station's web player. The Tap had AES67 /
-//! ST 2110-30 and WebRTC Opus, but no MP3 or AAC and no unicast RTP.
+//! Why: the user asked for it (XTM.WBSps.ca#123, the DSP (Digital Signal Processing) audit of 2026-12-13): a remote commentary position, a
+//! return feed to the studio, an IFB (Interruptible Foldback) over the internet, a stream to a station's web player. The Tap had AES67 (Audio Engineering Society standard 67 for audio over Internet Protocol) /
+//! ST 2110-30 and WebRTC Opus, but no MP3 or AAC and no unicast RTP (Real-time Transport Protocol).
 //!
 //! Ten links (a rack of ten M429 modules). Each link has a send side (any flow → the codec → RTP unicast or
-//! multicast, or an HTTP source on a streaming server) and a receive side (RTP on a port, or an HTTP stream URL →
-//! the codec → the jitter buffer → the flow `wbs-codec-rx-<n>`, 48 kHz stereo).
+//! multicast, or an HTTP (HyperText Transfer Protocol) source on a streaming server) and a receive side (RTP on a port, or an HTTP stream URL (Uniform Resource Locator) →
+//! the codec → the jitter buffer → the flow `wbs-codec-rx-<n>`, 48 kilohertz stereo).
 //!
 //! - `GET /api/codec`: every link's settings (no password) and counts; what GStreamer lacks.
 //! - `POST /api/codec` `{"link": n, "name"?, "tx"?: {…}, "rx"?: {…}}`: changes the given fields of link n; the side
@@ -15,12 +15,12 @@
 //!
 //! The decisions (XTM.WBSps.ca#123, written with their reasons in the README): Opus in the Tap (libopus, no
 //! GStreamer needed); MP3 and AAC through a gst-launch-1.0 child that only codes, the network and loss handling in
-//! the Tap; a lost MP3 / AAC packet is replaced by a repeat of the last one; jitter buffer 60 ms by default.
+//! the Tap; a lost MP3 / AAC packet is replaced by a repeat of the last one; jitter buffer 60 milliseconds by default.
 //!
 //! Files: `link.rs` (the engine), `rtp.rs`, `opus.rs`, `gst.rs`, `net.rs`, `fifo.rs`, `store.rs`, `plugin.rs`.
 
 mod fifo;
-mod gst;
+mod gstreamer;
 mod link;
 mod net;
 mod opus;
@@ -30,7 +30,7 @@ mod store;
 #[cfg(test)]
 mod loopback_tests;
 
-pub use link::{rx_flow, Codec, LinkCfg, RxCfg, Transport, TxCfg};
+pub use link::{receive_flow, Codec, LinkConfiguration, ReceiveConfiguration, Transport, TransmitConfiguration};
 pub use plugin::plug;
 
 use link::{Run, Stats};
@@ -43,47 +43,47 @@ pub const LINKS: usize = 10;
 
 /// One link: its settings, its running sides and their counts.
 struct Link {
-    cfg: LinkCfg,
-    tx: Option<Run>,
-    rx: Option<Run>,
-    tx_stats: Arc<Mutex<Stats>>,
-    rx_stats: Arc<Mutex<Stats>>,
+    configuration: LinkConfiguration,
+    transmit: Option<Run>,
+    receive: Option<Run>,
+    transmit_stats: Arc<Mutex<Stats>>,
+    receive_stats: Arc<Mutex<Stats>>,
 }
 
 /// All links. Why: one lock for the settings; the counts have their own locks, which the threads write.
 fn links() -> &'static Mutex<Vec<Link>> {
-    static L: OnceLock<Mutex<Vec<Link>>> = OnceLock::new();
-    L.get_or_init(|| {
+    static ALL_LINKS: OnceLock<Mutex<Vec<Link>>> = OnceLock::new();
+    ALL_LINKS.get_or_init(|| {
         Mutex::new(
             store::load(LINKS)
                 .into_iter()
-                .map(|cfg| Link { cfg, tx: None, rx: None, tx_stats: Default::default(), rx_stats: Default::default() })
+                .map(|configuration| Link { configuration, transmit: None, receive: None, transmit_stats: Default::default(), receive_stats: Default::default() })
                 .collect(),
         )
     })
 }
 
-/// Locks the links. Why: a panic in another thread must not stop the API.
+/// Locks the links. Why: a panic in another thread must not stop the API (Application Programming Interface).
 fn lock() -> MutexGuard<'static, Vec<Link>> {
-    links().lock().unwrap_or_else(|e| e.into_inner())
+    links().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Gives the label of link `n`'s receive flow: the user's name, else "CODEC LINK n". Why: the router lists it.
-fn rx_label(n: usize, c: &LinkCfg) -> String {
-    if c.name.is_empty() { format!("CODEC LINK {n}") } else { format!("CODEC {}", c.name) }
+/// Gives the label of link `link_number`'s receive flow: the user's name, else "CODEC LINK <number>". Why: the router lists it.
+fn receive_label(link_number: usize, configuration: &LinkConfiguration) -> String {
+    if configuration.name.is_empty() { format!("CODEC LINK {link_number}") } else { format!("CODEC {}", configuration.name) }
 }
 
 /// Starts the sides that are on and not running. Gives the runs that must stop (to drop outside the lock).
 ///
 /// Why: plug() and each POST call it; a side whose settings changed was stopped before.
 fn sync(all: &mut [Link]) {
-    for (i, l) in all.iter_mut().enumerate() {
-        let n = i + 1;
-        if l.cfg.tx.on && l.tx.is_none() {
-            l.tx = Some(link::start_tx(n, l.cfg.tx.clone(), l.tx_stats.clone()));
+    for (link_index, link) in all.iter_mut().enumerate() {
+        let link_number = link_index + 1;
+        if link.configuration.transmit.on && link.transmit.is_none() {
+            link.transmit = Some(link::start_transmit(link_number, link.configuration.transmit.clone(), link.transmit_stats.clone()));
         }
-        if l.cfg.rx.on && l.rx.is_none() {
-            l.rx = Some(link::start_rx(n, l.cfg.rx.clone(), rx_label(n, &l.cfg), l.rx_stats.clone()));
+        if link.configuration.receive.on && link.receive.is_none() {
+            link.receive = Some(link::start_receive(link_number, link.configuration.receive.clone(), receive_label(link_number, &link.configuration), link.receive_stats.clone()));
         }
     }
 }
@@ -99,153 +99,153 @@ pub fn status() -> Value {
     let links: Vec<Value> = all
         .iter()
         .enumerate()
-        .map(|(i, l)| {
-            let mut v = store::to_json(&l.cfg);
-            let has_pw = !l.cfg.tx.password.is_empty();
-            v["n"] = json!(i + 1);
-            v["tx"].as_object_mut().map(|o| o.remove("password"));
-            v["tx"]["has_password"] = json!(has_pw);
-            v["rx"]["flow"] = json!(link::rx_flow(i + 1));
-            v["tx"]["stats"] = link::stats_json(&l.tx_stats.lock().unwrap_or_else(|e| e.into_inner()));
-            v["rx"]["stats"] = link::stats_json(&l.rx_stats.lock().unwrap_or_else(|e| e.into_inner()));
-            v
+        .map(|(link_index, link)| {
+            let mut reply = store::to_json(&link.configuration);
+            let has_password = !link.configuration.transmit.password.is_empty();
+            reply["n"] = json!(link_index + 1);
+            reply["tx"].as_object_mut().map(|transmit_object| transmit_object.remove("password"));
+            reply["tx"]["has_password"] = json!(has_password);
+            reply["rx"]["flow"] = json!(link::receive_flow(link_index + 1));
+            reply["tx"]["stats"] = link::stats_json(&link.transmit_stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+            reply["rx"]["stats"] = link::stats_json(&link.receive_stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+            reply
         })
         .collect();
     json!({
         "model": "M429",
         "links": links,
         "kbps": link::KBPS,
-        "gstreamer": {"launch": gst::launch().to_string_lossy(), "missing": gst::missing()},
+        "gstreamer": {"launch": gstreamer::launch().to_string_lossy(), "missing": gstreamer::missing()},
     })
 }
 
 /// Reads a text field. Why: each field's error names the field.
-fn text(d: &Map<String, Value>, k: &str, max: usize) -> Result<Option<String>, String> {
-    match d.get(k) {
+fn text(body: &Map<String, Value>, key: &str, maximum_length: usize) -> Result<Option<String>, String> {
+    match body.get(key) {
         None => Ok(None),
-        Some(Value::String(s)) if s.chars().count() <= max => Ok(Some(s.trim().to_string())),
-        Some(_) => Err(format!("{k}: a text of up to {max} characters")),
+        Some(Value::String(text)) if text.chars().count() <= maximum_length => Ok(Some(text.trim().to_string())),
+        Some(_) => Err(format!("{key}: a text of up to {maximum_length} characters")),
     }
 }
 
-/// Reads a whole number field within `lo ..= hi`. Why: ports, rates, jitter and TTL are bounded.
-fn num(d: &Map<String, Value>, k: &str, lo: u64, hi: u64) -> Result<Option<u64>, String> {
-    match d.get(k) {
+/// Reads a whole number field within `lo ..= hi`. Why: ports, rates, jitter and TTL (Time To Live) are bounded.
+fn number(body: &Map<String, Value>, key: &str, low: u64, high: u64) -> Result<Option<u64>, String> {
+    match body.get(key) {
         None => Ok(None),
-        Some(v) => v.as_u64().filter(|x| (lo..=hi).contains(x)).map(Some).ok_or(format!("{k}: {lo} … {hi}")),
+        Some(value) => value.as_u64().filter(|number| (low..=high).contains(number)).map(Some).ok_or(format!("{key}: {low} … {high}")),
     }
 }
 
 /// Reads a yes/no field. Why: the ON keys.
-fn flag(d: &Map<String, Value>, k: &str) -> Result<Option<bool>, String> {
-    match d.get(k) {
+fn flag(body: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
+    match body.get(key) {
         None => Ok(None),
-        Some(v) => v.as_bool().map(Some).ok_or(format!("{k}: true or false")),
+        Some(value) => value.as_bool().map(Some).ok_or(format!("{key}: true or false")),
     }
 }
 
-/// Gives the settings of a link after the fields of `d` (a POST body or a codec.json link), or the first error.
+/// Gives the settings of a link after the fields of `body` (a POST body or a codec.json link), or the first error.
 ///
 /// Why: POST /api/codec and store::load check every field the same way; nothing changes on an error.
-pub(crate) fn apply(c: &LinkCfg, d: &Map<String, Value>) -> Result<LinkCfg, String> {
-    let mut c = c.clone();
-    if let Some(name) = text(d, "name", 8)? {
-        c.name = name.to_uppercase();
+pub(crate) fn apply(current: &LinkConfiguration, body: &Map<String, Value>) -> Result<LinkConfiguration, String> {
+    let mut next = current.clone();
+    if let Some(name) = text(body, "name", 8)? {
+        next.name = name.to_uppercase();
     }
-    if let Some(t) = d.get("tx") {
-        let t = t.as_object().ok_or("tx: an object")?;
-        let x = &mut c.tx;
-        if let Some(v) = flag(t, "on")? { x.on = v; }
-        if let Some(v) = text(t, "src", 128)? { x.src = v; }
-        if let Some(v) = text(t, "codec", 8)? { x.codec = Codec::parse(&v).ok_or("tx.codec: opus, mp3, aac or ac3")?; }
-        if let Some(v) = text(t, "transport", 8)? { x.transport = Transport::parse(&v).ok_or("tx.transport: rtp or http")?; }
-        if let Some(v) = num(t, "kbps", 32, 320)? {
-            x.kbps = *link::KBPS.iter().find(|k| **k as u64 == v).ok_or(format!("tx.kbps: one of {:?}", link::KBPS))?;
+    if let Some(transmit_value) = body.get("tx") {
+        let transmit_body = transmit_value.as_object().ok_or("tx: an object")?;
+        let transmit = &mut next.transmit;
+        if let Some(value) = flag(transmit_body, "on")? { transmit.on = value; }
+        if let Some(value) = text(transmit_body, "src", 128)? { transmit.source = value; }
+        if let Some(value) = text(transmit_body, "codec", 8)? { transmit.codec = Codec::parse(&value).ok_or("tx.codec: opus, mp3, aac or ac3")?; }
+        if let Some(value) = text(transmit_body, "transport", 8)? { transmit.transport = Transport::parse(&value).ok_or("tx.transport: rtp or http")?; }
+        if let Some(value) = number(transmit_body, "kbps", 32, 320)? {
+            transmit.kbps = *link::KBPS.iter().find(|offered| **offered as u64 == value).ok_or(format!("tx.kbps: one of {:?}", link::KBPS))?;
         }
-        if let Some(v) = text(t, "host", 253)? {
-            if v.chars().any(|ch| !(ch.is_ascii_alphanumeric() || ".-:".contains(ch))) { return Err("tx.host: a name or an address".into()); }
-            x.host = v;
+        if let Some(value) = text(transmit_body, "host", 253)? {
+            if value.chars().any(|character| !(character.is_ascii_alphanumeric() || ".-:".contains(character))) { return Err("tx.host: a name or an address".into()); }
+            transmit.host = value;
         }
-        if let Some(v) = num(t, "port", 1, 65535)? { x.port = v as u16; }
-        if let Some(v) = text(t, "mount", 64)? {
-            if !v.starts_with('/') || v.contains(char::is_whitespace) { return Err("tx.mount: starts with /".into()); }
-            x.mount = v;
+        if let Some(value) = number(transmit_body, "port", 1, 65535)? { transmit.port = value as u16; }
+        if let Some(value) = text(transmit_body, "mount", 64)? {
+            if !value.starts_with('/') || value.contains(char::is_whitespace) { return Err("tx.mount: starts with /".into()); }
+            transmit.mount = value;
         }
-        if let Some(v) = text(t, "password", 64)? { x.password = v; }
-        if let Some(v) = num(t, "ttl", 1, 255)? { x.ttl = v as u32; }
+        if let Some(value) = text(transmit_body, "password", 64)? { transmit.password = value; }
+        if let Some(value) = number(transmit_body, "ttl", 1, 255)? { transmit.ttl = value as u32; }
         // A/52 5.4.2.8: 1–31; 0 is reserved (a decoder reads it as 31), so it is refused here
         // A/85 7.3 FIXED, 7.4 PRESET, 7.5 AGILE
-        if let Some(v) = text(t, "dialmode", 8)? {
-            (x.agile, x.preset) = match v.to_ascii_lowercase().as_str() {
+        if let Some(value) = text(transmit_body, "dialmode", 8)? {
+            (transmit.agile, transmit.preset) = match value.to_ascii_lowercase().as_str() {
                 "fixed" => (false, None),
                 "agile" => (true, None),
-                "preset" => (false, Some(x.preset.unwrap_or(0))),
+                "preset" => (false, Some(transmit.preset.unwrap_or(0))),
                 _ => return Err("tx.dialmode: fixed, preset or agile".into()),
             };
         }
-        if let Some(p) = t.get("presets") {
-            let a = p.as_array().filter(|a| a.len() == 4).ok_or("tx.presets: four dialnorms, A … D")?;
-            for (i, v) in a.iter().enumerate() {
-                x.presets[i] = v.as_u64().filter(|d| (1..=31).contains(d)).ok_or("tx.presets: each 1 … 31")? as u8;
+        if let Some(presets_value) = transmit_body.get("presets") {
+            let presets_array = presets_value.as_array().filter(|array| array.len() == 4).ok_or("tx.presets: four dialnorms, A … D")?;
+            for (preset_index, value) in presets_array.iter().enumerate() {
+                transmit.presets[preset_index] = value.as_u64().filter(|dialnorm| (1..=31).contains(dialnorm)).ok_or("tx.presets: each 1 … 31")? as u8;
             }
         }
         // the preset in use, A … D (or 1 … 4): PRESET mode. Why: the automation's switch (A/85 7.4)
-        if let Some(p) = t.get("preset").filter(|p| !p.is_null()) {
-            let i = match p {
-                Value::String(s) if s.len() == 1 && ("A"..="D").contains(&s.to_ascii_uppercase().as_str()) => s.to_ascii_uppercase().as_bytes()[0] - b'A',
-                _ => p.as_u64().filter(|n| (1..=4).contains(n)).ok_or("tx.preset: A … D")? as u8 - 1,
+        if let Some(preset_value) = transmit_body.get("preset").filter(|preset_value| !preset_value.is_null()) {
+            let preset_index = match preset_value {
+                Value::String(letter) if letter.len() == 1 && ("A"..="D").contains(&letter.to_ascii_uppercase().as_str()) => letter.to_ascii_uppercase().as_bytes()[0] - b'A',
+                _ => preset_value.as_u64().filter(|preset_number| (1..=4).contains(preset_number)).ok_or("tx.preset: A … D")? as u8 - 1,
             };
-            (x.agile, x.preset) = (false, Some(i));
+            (transmit.agile, transmit.preset) = (false, Some(preset_index));
         }
         // dialnorm sets the preset in use in PRESET mode, else the fixed one; a whole setting (it has the presets, as
         // saved) sets the fixed one
-        if let Some(v) = num(t, "dialnorm", 1, 31)? {
-            match x.preset.filter(|_| !t.contains_key("presets")) {
-                Some(i) => x.presets[i as usize] = v as u8,
-                None => x.dialnorm = v as u8,
+        if let Some(value) = number(transmit_body, "dialnorm", 1, 31)? {
+            match transmit.preset.filter(|_| !transmit_body.contains_key("presets")) {
+                Some(preset_index) => transmit.presets[preset_index as usize] = value as u8,
+                None => transmit.dialnorm = value as u8,
             }
         }
-        if x.on && x.host.is_empty() { return Err("tx.host: the far end, before ON".into()); }
+        if transmit.on && transmit.host.is_empty() { return Err("tx.host: the far end, before ON".into()); }
     }
-    if let Some(r) = d.get("rx") {
-        let r = r.as_object().ok_or("rx: an object")?;
-        let x = &mut c.rx;
-        if let Some(v) = flag(r, "on")? { x.on = v; }
-        if let Some(v) = text(r, "codec", 8)? { x.codec = Codec::parse(&v).ok_or("rx.codec: opus, mp3, aac or ac3")?; }
-        if let Some(v) = text(r, "transport", 8)? { x.transport = Transport::parse(&v).ok_or("rx.transport: rtp or http")?; }
-        if let Some(v) = num(r, "port", 1024, 65535)? { x.port = v as u16; }
-        if let Some(v) = text(r, "group", 15)? {
-            if !(v.is_empty() || v.parse::<Ipv4Addr>().is_ok_and(|a| a.is_multicast())) { return Err("rx.group: empty or a multicast address".into()); }
-            x.group = v;
+    if let Some(receive_value) = body.get("rx") {
+        let receive_body = receive_value.as_object().ok_or("rx: an object")?;
+        let receive = &mut next.receive;
+        if let Some(value) = flag(receive_body, "on")? { receive.on = value; }
+        if let Some(value) = text(receive_body, "codec", 8)? { receive.codec = Codec::parse(&value).ok_or("rx.codec: opus, mp3, aac or ac3")?; }
+        if let Some(value) = text(receive_body, "transport", 8)? { receive.transport = Transport::parse(&value).ok_or("rx.transport: rtp or http")?; }
+        if let Some(value) = number(receive_body, "port", 1024, 65535)? { receive.port = value as u16; }
+        if let Some(value) = text(receive_body, "group", 15)? {
+            if !(value.is_empty() || value.parse::<Ipv4Addr>().is_ok_and(|address| address.is_multicast())) { return Err("rx.group: empty or a multicast address".into()); }
+            receive.group = value;
         }
-        if let Some(v) = text(r, "url", 512)? {
-            if !(v.is_empty() || v.starts_with("http://") || v.starts_with("https://")) { return Err("rx.url: http:// or https://".into()); }
-            x.url = v;
+        if let Some(value) = text(receive_body, "url", 512)? {
+            if !(value.is_empty() || value.starts_with("http://") || value.starts_with("https://")) { return Err("rx.url: http:// or https://".into()); }
+            receive.url = value;
         }
-        if let Some(v) = num(r, "jitter_ms", 20, 2000)? { x.jitter_ms = v as u32; }
-        if x.on && x.transport == Transport::Http && x.url.is_empty() { return Err("rx.url: the stream, before ON".into()); }
+        if let Some(value) = number(receive_body, "jitter_ms", 20, 2000)? { receive.jitter_milliseconds = value as u32; }
+        if receive.on && receive.transport == Transport::Http && receive.url.is_empty() { return Err("rx.url: the stream, before ON".into()); }
     }
-    Ok(c)
+    Ok(next)
 }
 
 /// Applies POST /api/codec, saves, and gives the new status. Why: the face's keys and screens send it.
-pub(crate) fn post(d: &Map<String, Value>) -> Result<Value, String> {
-    let n = d.get("link").and_then(Value::as_u64).filter(|n| (1..=LINKS as u64).contains(n)).ok_or(format!("link: 1 … {LINKS}"))? as usize;
+pub(crate) fn post(body: &Map<String, Value>) -> Result<Value, String> {
+    let link_number = body.get("link").and_then(Value::as_u64).filter(|number| (1..=LINKS as u64).contains(number)).ok_or(format!("link: 1 … {LINKS}"))? as usize;
     let mut stopped = Vec::new();
     {
         let mut all = lock();
-        let l = &mut all[n - 1];
-        let next = apply(&l.cfg, d)?;
-        if next.tx != l.cfg.tx {
-            stopped.extend(l.tx.take());
-            *l.tx_stats.lock().unwrap_or_else(|e| e.into_inner()) = Stats::default();
+        let link = &mut all[link_number - 1];
+        let next = apply(&link.configuration, body)?;
+        if next.transmit != link.configuration.transmit {
+            stopped.extend(link.transmit.take());
+            *link.transmit_stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Stats::default();
         }
-        if next.rx != l.cfg.rx || next.name != l.cfg.name {
-            stopped.extend(l.rx.take());
-            *l.rx_stats.lock().unwrap_or_else(|e| e.into_inner()) = Stats::default();
+        if next.receive != link.configuration.receive || next.name != link.configuration.name {
+            stopped.extend(link.receive.take());
+            *link.receive_stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Stats::default();
         }
-        l.cfg = next;
-        store::save(&all.iter().map(|l| l.cfg.clone()).collect::<Vec<_>>());
+        link.configuration = next;
+        store::save(&all.iter().map(|link| link.configuration.clone()).collect::<Vec<_>>());
     }
     // The old threads end outside the lock (an HTTP connect can take seconds); then the new ones start.
     drop(stopped);
@@ -253,14 +253,14 @@ pub(crate) fn post(d: &Map<String, Value>) -> Result<Value, String> {
     Ok(status())
 }
 
-/// Gives the settings of link `n` (1 …) and whether its receive side has audio now (None: no such link).
+/// Gives the settings of link `link_number` (1 …) and whether its receive side has audio now (None: no such link).
 ///
 /// Why: the signal path of `wbs-codec-rx-<n>` (plugin.rs hop) is told from the settings in use and the live lamp.
-pub(crate) fn rx_now(n: usize) -> Option<(LinkCfg, bool)> {
+pub(crate) fn receive_now(link_number: usize) -> Option<(LinkConfiguration, bool)> {
     let all = lock();
-    let l = all.get(n.checked_sub(1)?)?;
-    let live = l.rx.is_some() && l.rx_stats.lock().is_ok_and(|s| s.live);
-    Some((l.cfg.clone(), live))
+    let link = all.get(link_number.checked_sub(1)?)?;
+    let live = link.receive.is_some() && link.receive_stats.lock().is_ok_and(|stats| stats.live);
+    Some((link.configuration.clone(), live))
 }
 
 /// Gives one device for each link that is on. Why: /api/plugins, IS-12 and the schematic list the links.
@@ -268,17 +268,17 @@ pub(crate) fn devices() -> Vec<wbs_plugin::Device> {
     lock()
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.cfg.tx.on || l.cfg.rx.on)
-        .map(|(i, l)| wbs_plugin::Device {
-            id: format!("link{}", i + 1),
-            label: format!("M429 CODEC LINK {}{}", i + 1, if l.cfg.name.is_empty() { String::new() } else { format!(" {}", l.cfg.name) }),
+        .filter(|(_, link)| link.configuration.transmit.on || link.configuration.receive.on)
+        .map(|(link_index, link)| wbs_plugin::Device {
+            id: format!("link{}", link_index + 1),
+            label: format!("M429 CODEC LINK {}{}", link_index + 1, if link.configuration.name.is_empty() { String::new() } else { format!(" {}", link.configuration.name) }),
             kind: "codec-link".into(),
-            on: l.tx_stats.lock().is_ok_and(|s| s.live) || l.rx_stats.lock().is_ok_and(|s| s.live),
-            writes: if l.cfg.rx.on { vec![link::rx_flow(i + 1)] } else { vec![] },
-            reads: if l.cfg.tx.on && !l.cfg.tx.src.is_empty() { vec![l.cfg.tx.src.clone()] } else { vec![] },
+            on: link.transmit_stats.lock().is_ok_and(|stats| stats.live) || link.receive_stats.lock().is_ok_and(|stats| stats.live),
+            writes: if link.configuration.receive.on { vec![link::receive_flow(link_index + 1)] } else { vec![] },
+            reads: if link.configuration.transmit.on && !link.configuration.transmit.source.is_empty() { vec![link.configuration.transmit.source.clone()] } else { vec![] },
             endpoints: vec!["/api/codec".into()],
-            extra: json!({"tx": format!("{} {} {}:{}", l.cfg.tx.codec.name(), l.cfg.tx.transport.name(), l.cfg.tx.host, l.cfg.tx.port),
-                          "rx": format!("{} {} :{}", l.cfg.rx.codec.name(), l.cfg.rx.transport.name(), l.cfg.rx.port)}),
+            extra: json!({"tx": format!("{} {} {}:{}", link.configuration.transmit.codec.name(), link.configuration.transmit.transport.name(), link.configuration.transmit.host, link.configuration.transmit.port),
+                          "rx": format!("{} {} :{}", link.configuration.receive.codec.name(), link.configuration.receive.transport.name(), link.configuration.receive.port)}),
         })
         .collect()
 }
@@ -287,15 +287,15 @@ pub(crate) fn devices() -> Vec<wbs_plugin::Device> {
 mod tests {
     use super::*;
 
-    fn obj(s: &str) -> Map<String, Value> {
-        serde_json::from_str(s).unwrap()
+    fn object_of(text: &str) -> Map<String, Value> {
+        serde_json::from_str(text).unwrap()
     }
 
     #[test]
     fn fields_are_checked_and_nothing_changes_on_an_error() {
-        let c = LinkCfg::default_for(1);
-        let ok = apply(&c, &obj(r#"{"name": "remote1", "tx": {"codec": "mp3", "kbps": 128, "host": "codec.example", "port": 5004}, "rx": {"jitter_ms": 200}}"#)).unwrap();
-        assert_eq!((ok.name.as_str(), ok.tx.codec, ok.tx.kbps, ok.tx.host.as_str(), ok.rx.jitter_ms), ("REMOTE1", Codec::Mp3, 128, "codec.example", 200));
+        let first = LinkConfiguration::default_for(1);
+        let ok = apply(&first, &object_of(r#"{"name": "remote1", "tx": {"codec": "mp3", "kbps": 128, "host": "codec.example", "port": 5004}, "rx": {"jitter_ms": 200}}"#)).unwrap();
+        assert_eq!((ok.name.as_str(), ok.transmit.codec, ok.transmit.kbps, ok.transmit.host.as_str(), ok.receive.jitter_milliseconds), ("REMOTE1", Codec::Mp3, 128, "codec.example", 200));
         for bad in [
             r#"{"tx": {"kbps": 100}}"#,
             r#"{"tx": {"codec": "flac"}}"#,
@@ -308,29 +308,29 @@ mod tests {
             r#"{"rx": {"port": 80}}"#,
             r#"{"name": "TOO LONG NAME"}"#,
         ] {
-            assert!(apply(&c, &obj(bad)).is_err(), "{bad}");
+            assert!(apply(&first, &object_of(bad)).is_err(), "{bad}");
         }
     }
 
-    /// dialnorm FIXED, PRESET or AGILE (A/85 7.3, 7.4, 7.5); AGILE moves only once settled and out of ±2 dB.
+    /// dialnorm FIXED, PRESET or AGILE (A/85 7.3, 7.4, 7.5); AGILE moves only once settled and out of ±2 decibels.
     #[test]
     fn dialnorm_fixed_preset_or_agile() {
-        let c = LinkCfg::default_for(1);
-        assert!(apply(&c, &obj(r#"{"tx": {"dialmode": "AGILE"}}"#)).unwrap().tx.agile);
-        assert!(!apply(&c, &obj(r#"{"tx": {"dialmode": "fixed"}}"#)).unwrap().tx.agile);
-        assert!(apply(&c, &obj(r#"{"tx": {"dialmode": "auto"}}"#)).is_err());
+        let first = LinkConfiguration::default_for(1);
+        assert!(apply(&first, &object_of(r#"{"tx": {"dialmode": "AGILE"}}"#)).unwrap().transmit.agile);
+        assert!(!apply(&first, &object_of(r#"{"tx": {"dialmode": "fixed"}}"#)).unwrap().transmit.agile);
+        assert!(apply(&first, &object_of(r#"{"tx": {"dialmode": "auto"}}"#)).is_err());
         // PRESET (A/85 7.4): the automation picks A … D; dialnorm then sets the preset in use
-        let p = apply(&c, &obj(r#"{"tx": {"preset": "B"}}"#)).unwrap();
-        assert_eq!((p.tx.preset, p.tx.dialnorm_start(), p.tx.agile), (Some(1), 27, false));
-        let p = apply(&p, &obj(r#"{"tx": {"dialnorm": 26}}"#)).unwrap();
-        assert_eq!((p.tx.presets, p.tx.dialnorm), ([24, 26, 21, 31], 24));
-        let p = apply(&p, &obj(r#"{"tx": {"preset": 4}}"#)).unwrap();
-        assert_eq!(p.tx.dialnorm_start(), 31);
-        assert_eq!(apply(&p, &obj(r#"{"tx": {"dialmode": "fixed"}}"#)).unwrap().tx.dialnorm_start(), 24);
-        assert!(apply(&c, &obj(r#"{"tx": {"preset": "E"}}"#)).is_err());
-        assert!(apply(&c, &obj(r#"{"tx": {"presets": [24, 0, 21, 31]}}"#)).is_err());
-        let saved = store::to_json(&p);
-        assert_eq!(apply(&c, saved.as_object().unwrap()).unwrap().tx, p.tx, "saved and read back");
+        let preset_second = apply(&first, &object_of(r#"{"tx": {"preset": "B"}}"#)).unwrap();
+        assert_eq!((preset_second.transmit.preset, preset_second.transmit.dialnorm_start(), preset_second.transmit.agile), (Some(1), 27, false));
+        let dialnorm_changed = apply(&preset_second, &object_of(r#"{"tx": {"dialnorm": 26}}"#)).unwrap();
+        assert_eq!((dialnorm_changed.transmit.presets, dialnorm_changed.transmit.dialnorm), ([24, 26, 21, 31], 24));
+        let preset_fourth = apply(&dialnorm_changed, &object_of(r#"{"tx": {"preset": 4}}"#)).unwrap();
+        assert_eq!(preset_fourth.transmit.dialnorm_start(), 31);
+        assert_eq!(apply(&preset_fourth, &object_of(r#"{"tx": {"dialmode": "fixed"}}"#)).unwrap().transmit.dialnorm_start(), 24);
+        assert!(apply(&first, &object_of(r#"{"tx": {"preset": "E"}}"#)).is_err());
+        assert!(apply(&first, &object_of(r#"{"tx": {"presets": [24, 0, 21, 31]}}"#)).is_err());
+        let saved = store::to_json(&preset_fourth);
+        assert_eq!(apply(&first, saved.as_object().unwrap()).unwrap().transmit, preset_fourth.transmit, "saved and read back");
         use link::agile_next;
         assert_eq!(agile_next(24, Some(-27.4), 400), Some(27), "out of ±2 dB: it moves");
         assert_eq!(agile_next(24, Some(-25.9), 400), None, "within ±2 dB: it stays");
@@ -341,10 +341,10 @@ mod tests {
 
     #[test]
     fn the_status_never_gives_the_password() {
-        let v = status();
-        assert_eq!(v["links"].as_array().unwrap().len(), LINKS);
-        assert!(v["links"][0]["tx"].get("password").is_none());
-        assert_eq!(v["links"][0]["rx"]["flow"], "wbs-codec-rx-1");
-        assert!(post(&obj(r#"{"link": 0}"#)).is_err());
+        let reply = status();
+        assert_eq!(reply["links"].as_array().unwrap().len(), LINKS);
+        assert!(reply["links"][0]["tx"].get("password").is_none());
+        assert_eq!(reply["links"][0]["rx"]["flow"], "wbs-codec-rx-1");
+        assert!(post(&object_of(r#"{"link": 0}"#)).is_err());
     }
 }

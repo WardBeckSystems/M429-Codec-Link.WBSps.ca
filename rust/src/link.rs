@@ -2,13 +2,13 @@
 //! One M429 codec link: its settings, its send side (a flow → a codec → the network) and its receive side (the
 //! network → a codec → the jitter buffer → the flow `wbs-codec-rx-<n>`), each on its own thread.
 //!
-//! Why a separate file: the link is the engine; lib.rs is the API and store.rs the settings file. The cores
-//! (`TxCore`, `RxCore`) take and give plain samples and packets, so the loopback test runs them without the MXL.
+//! Why a separate file: the link is the engine; lib.rs is the API (Application Programming Interface) and store.rs the settings file. The cores
+//! (`TransmitCore`, `ReceiveCore`) take and give plain samples and packets, so the loopback test runs them without the MXL (Media eXchange Layer).
 
 use crate::fifo::Fifo;
-use crate::gst::{self, GstChild};
+use crate::gstreamer::{self, GstreamerChild};
 use crate::net::{self, Sink};
-use crate::opus::{OpusRx, OpusTx};
+use crate::opus::{OpusReceiver, OpusTransmitter};
 use crate::rtp::{self, Deframer, Got, Track};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
@@ -20,26 +20,26 @@ use std::time::{Duration, Instant};
 use wbs_mxl::{engine, media_now, ClockedWriter, MxlFlow};
 use wbs_rackio::{peaks, peaks_f64, Reader, MAX_BLOCK, RING_S};
 
-/// The rate of every link. Why: the flows, Opus and the decoders' output are 48 kHz.
+/// The rate of every link. Why: the flows, Opus and the decoders' output are 48 kilohertz.
 pub(crate) const RATE: u32 = 48_000;
-/// The paced step: 5 ms. Why: the same step as the other paced writers (WEB RTC, NDI, AES67 receivers).
+/// The paced step: 5 milliseconds. Why: the same step as the other paced writers (WEB RTC (Real-Time Communication), NDI (Network Device Interface), AES67 (Audio Engineering Society standard 67 for audio over Internet Protocol) receivers).
 const STEP: usize = (RATE / 200) as usize;
 /// No decoded audio for longer than this: the receive writer stops and the flow's head ages.
-/// Why: a far end that went must not look like a live silent source; a public network can pause 100 ms or more.
+/// Why: a far end that went must not look like a live silent source; a public network can pause 100 milliseconds or more.
 const HOLD: Duration = Duration::from_millis(500);
-/// The bit rates offered, kb/s. Why: the steps of the common codecs; 128 kb/s is the audit's test point.
+/// The bit rates offered, kilobits per second. Why: the steps of the common codecs; 128 kilobits per second is the audit's test point.
 pub(crate) const KBPS: [u32; 9] = [32, 48, 64, 96, 128, 160, 192, 256, 320];
 
 /// The codec of a link. Why: the face's CODEC key and the API name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
-    /// Opus, 20 ms frames, coded in the Tap.
+    /// Opus, 20 milliseconds frames, coded in the Tap.
     Opus,
-    /// MP3, 24 ms frames, coded by GStreamer.
+    /// MP3, 24 milliseconds frames, coded by GStreamer.
     Mp3,
     /// AAC-LC, frames of 1024 samples, coded by GStreamer.
     Aac,
-    /// AC-3 (ATSC A/52), with dialnorm in every frame. Why: ATSC television sound; A/53 and A/85 need dialnorm.
+    /// AC-3 (ATSC (Advanced Television Systems Committee) A/52), with dialnorm in every frame. Why: ATSC television sound; A/53 and A/85 need dialnorm.
     Ac3,
 }
 
@@ -54,10 +54,10 @@ impl Codec {
         }
     }
     /// Reads a name of the API. Why: POST /api/codec and codec.json.
-    pub fn parse(s: &str) -> Option<Codec> {
-        [Codec::Opus, Codec::Mp3, Codec::Aac, Codec::Ac3].into_iter().find(|c| c.name() == s)
+    pub fn parse(name: &str) -> Option<Codec> {
+        [Codec::Opus, Codec::Mp3, Codec::Aac, Codec::Ac3].into_iter().find(|codec| codec.name() == name)
     }
-    /// Gives the codec's frame in samples at 48 kHz. Why: the jitter buffer's target is one frame plus JITTER.
+    /// Gives the codec's frame in samples at 48 kilohertz. Why: the jitter buffer's target is one frame plus JITTER.
     pub(crate) fn frame(self) -> usize {
         match self {
             Codec::Opus => 960,
@@ -66,11 +66,11 @@ impl Codec {
             Codec::Ac3 => 1536,
         }
     }
-    /// Gives the RTP clock of the codec. Why: MP3 (RFC 2250) counts at 90 kHz, AAC and Opus at the audio rate.
+    /// Gives the RTP (Real-time Transport Protocol) clock of the codec. Why: MP3 (RFC 2250) counts at 90 kilohertz, AAC (Advanced Audio Coding) and Opus at the audio rate.
     pub(crate) fn clock(self) -> u32 {
         if self == Codec::Mp3 { 90_000 } else { RATE }
     }
-    /// Gives the HTTP content type. Why: the HTTP source announces it.
+    /// Gives the HTTP (HyperText Transfer Protocol) content type. Why: the HTTP source announces it.
     pub(crate) fn mime(self) -> &'static str {
         match self {
             Codec::Opus => "audio/ogg",
@@ -84,9 +84,9 @@ impl Codec {
 /// How a link travels. Why: RTP for codec-to-codec links, HTTP for a streaming server or a web player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
-    /// RTP over UDP, to one address or a multicast group.
+    /// RTP over UDP (User Datagram Protocol), to one address or a multicast group.
     Rtp,
-    /// HTTP: a source on a streaming server, or a stream URL to receive.
+    /// HTTP: a source on a streaming server, or a stream URL (Uniform Resource Locator) to receive.
     Http,
 }
 
@@ -96,8 +96,8 @@ impl Transport {
         if self == Transport::Rtp { "rtp" } else { "http" }
     }
     /// Reads a name of the API. Why: POST /api/codec and codec.json.
-    pub fn parse(s: &str) -> Option<Transport> {
-        match s {
+    pub fn parse(name: &str) -> Option<Transport> {
+        match name {
             "rtp" => Some(Transport::Rtp),
             "http" => Some(Transport::Http),
             _ => None,
@@ -107,16 +107,16 @@ impl Transport {
 
 /// The send settings of a link. Why: POST /api/codec sets them; codec.json keeps them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TxCfg {
+pub struct TransmitConfiguration {
     /// SEND: true while the link sends.
     pub on: bool,
     /// The flow that it sends (its first two channels; a mono flow to both).
-    pub src: String,
+    pub source: String,
     /// The codec it sends.
     pub codec: Codec,
     /// RTP or HTTP.
     pub transport: Transport,
-    /// The bit rate, kb/s: 32, 48, 64, 96, 128, 160, 192, 256 or 320.
+    /// The bit rate, kilobits per second: 32, 48, 64, 96, 128, 160, 192, 256 or 320.
     pub kbps: u32,
     /// RTP: the far codec (a name or an address; a multicast group sends to the group). HTTP: the streaming server.
     pub host: String,
@@ -126,12 +126,12 @@ pub struct TxCfg {
     pub mount: String,
     /// HTTP: the source password. GET /api/codec never gives it.
     pub password: String,
-    /// The multicast TTL. Why: a group on a routed plant needs more than 1.
+    /// The multicast TTL (Time To Live). Why: a group on a routed plant needs more than 1.
     pub ttl: u32,
-    /// AC-3 only: dialnorm, 1–31, the content's loudness below full scale (24 = −24 LKFS). A/52 5.4.2.8; A/85 7.3.5
+    /// AC-3 only: dialnorm, 1–31, the content's loudness below full scale (24 = −24 LKFS (Loudness K-weighted relative to Full Scale)). A/52 5.4.2.8; A/85 7.3.5
     /// writes it unsigned, as here. Why: A/53 Part 5 requires it to equal the loudness of what is sent.
     pub dialnorm: u8,
-    /// AC-3 only: AGILE dialnorm (A/85 7.5): it follows the PROGRAMME loudness that the M437 measures of `src`
+    /// AC-3 only: AGILE dialnorm (A/85 7.5): it follows the PROGRAMME loudness that the M437 measures of `source`
     /// (/api/programme), starting from `dialnorm`. Else FIXED (A/85 7.3): `dialnorm` as set.
     pub agile: bool,
     /// AC-3 only: PRESET dialnorm (A/85 7.4): four values loaded ahead, A … D, for content of known loudness.
@@ -144,26 +144,26 @@ pub struct TxCfg {
 /// The presets of a new link: the A/85 target first, then a softer, a louder and the softest content.
 pub const PRESETS_DEFAULT: [u8; 4] = [24, 27, 21, 31];
 
-impl TxCfg {
+impl TransmitConfiguration {
     /// The dialnorm the encoder starts with: the preset in use in PRESET mode, else `dialnorm`.
     pub fn dialnorm_start(&self) -> u8 {
-        self.preset.map_or(self.dialnorm, |i| self.presets[i as usize % 4])
+        self.preset.map_or(self.dialnorm, |preset_index| self.presets[preset_index as usize % 4])
     }
 }
 
 /// AGILE: the counted blocks before the first change (30 s of programme), and the least time between two changes.
-/// Why: each change starts the encoder again (a short gap), so it changes only when dialnorm is out of A/85's ±2 dB.
-pub const AGILE_MIN_BLOCKS: u64 = 300;
+/// Why: each change starts the encoder again (a short gap), so it changes only when dialnorm is out of A/85's ±2 decibels.
+pub const AGILE_MINIMUM_BLOCKS: u64 = 300;
 pub const AGILE_EVERY: Duration = Duration::from_secs(30);
 
 /// Gives the new dialnorm of an AGILE link, or None: only once the reading is settled and dialnorm `now` no longer
-/// agrees with it within ±2 dB (A/85 section 6). Pure: the send thread asks it, the tests too.
+/// agrees with it within ±2 decibels (A/85 section 6). Pure: the send thread asks it, the tests too.
 pub fn agile_next(now: u8, programme: Option<f64>, blocks: u64) -> Option<u8> {
-    let p = programme.filter(|p| p.is_finite())?;
-    if blocks < AGILE_MIN_BLOCKS || (-(now as f64) - p).abs() <= 2.0 {
+    let programme_loudness = programme.filter(|loudness| loudness.is_finite())?;
+    if blocks < AGILE_MINIMUM_BLOCKS || (-(now as f64) - programme_loudness).abs() <= 2.0 {
         return None;
     }
-    Some((-p).round().clamp(1.0, 31.0) as u8)
+    Some((-programme_loudness).round().clamp(1.0, 31.0) as u8)
 }
 
 /// The dialnorm of a new link: 24, A/85's Target Loudness of −24 LKFS for content without metadata (A/85 section 6).
@@ -171,7 +171,7 @@ pub const DIALNORM_DEFAULT: u8 = 24;
 
 /// The receive settings of a link. Why: POST /api/codec sets them; codec.json keeps them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RxCfg {
+pub struct ReceiveConfiguration {
     /// RECEIVE: true while the link receives.
     pub on: bool,
     /// The codec it expects over RTP (an HTTP stream says its own).
@@ -184,31 +184,31 @@ pub struct RxCfg {
     pub group: String,
     /// HTTP: the stream URL.
     pub url: String,
-    /// The jitter buffer above one frame, ms. Why: a public network needs more than a LAN.
-    pub jitter_ms: u32,
+    /// The jitter buffer above one frame, milliseconds. Why: a public network needs more than a LAN (Local Area Network).
+    pub jitter_milliseconds: u32,
 }
 
 /// The settings of one link. Why: one module of the face.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LinkCfg {
+pub struct LinkConfiguration {
     /// The user's label (yellow, 8 characters); "" = none.
     pub name: String,
     /// The send side.
-    pub tx: TxCfg,
+    pub transmit: TransmitConfiguration,
     /// The receive side.
-    pub rx: RxCfg,
+    pub receive: ReceiveConfiguration,
 }
 
-impl LinkCfg {
-    /// Gives the default of link `n`: both sides off, Opus over RTP at 128 kb/s, port 5200 + 2 (n − 1), jitter 60 ms.
+impl LinkConfiguration {
+    /// Gives the default of link `link_number`: both sides off, Opus over RTP at 128 kilobits per second, port 5200 + 2 (link_number − 1), jitter 60 milliseconds.
     ///
     /// Why: the ports of the links do not meet AES67's 5004 and each link has its own; Opus needs no GStreamer.
-    pub fn default_for(n: usize) -> LinkCfg {
-        let port = 5200 + 2 * (n as u16 - 1);
-        LinkCfg {
+    pub fn default_for(link_number: usize) -> LinkConfiguration {
+        let port = 5200 + 2 * (link_number as u16 - 1);
+        LinkConfiguration {
             name: String::new(),
-            tx: TxCfg { on: false, src: String::new(), codec: Codec::Opus, transport: Transport::Rtp, kbps: 128, host: String::new(), port, mount: "/live".into(), password: String::new(), ttl: 16, dialnorm: DIALNORM_DEFAULT, agile: false, presets: PRESETS_DEFAULT, preset: None },
-            rx: RxCfg { on: false, codec: Codec::Opus, transport: Transport::Rtp, port, group: String::new(), url: String::new(), jitter_ms: 60 },
+            transmit: TransmitConfiguration { on: false, source: String::new(), codec: Codec::Opus, transport: Transport::Rtp, kbps: 128, host: String::new(), port, mount: "/live".into(), password: String::new(), ttl: 16, dialnorm: DIALNORM_DEFAULT, agile: false, presets: PRESETS_DEFAULT, preset: None },
+            receive: ReceiveConfiguration { on: false, codec: Codec::Opus, transport: Transport::Rtp, port, group: String::new(), url: String::new(), jitter_milliseconds: 60 },
         }
     }
 }
@@ -216,32 +216,32 @@ impl LinkCfg {
 /// The send side's codec: native Opus RTP, or a GStreamer child (MP3 / AAC RTP, and every HTTP stream).
 ///
 /// Why: link.rs and the loopback test feed it samples and send what it gives.
-pub(crate) enum TxCore {
-    Opus(OpusTx, Vec<Vec<u8>>),
-    Gst(GstChild, Option<Deframer>),
+pub(crate) enum TransmitCore {
+    Opus(OpusTransmitter, Vec<Vec<u8>>),
+    Gstreamer(GstreamerChild, Option<Deframer>),
 }
 
-impl TxCore {
+impl TransmitCore {
     /// Makes the send codec. Why: one call for each start of a sending link.
-    pub(crate) fn new(codec: Codec, transport: Transport, kbps: u32, dialnorm: u8, ssrc: u32, label: &str) -> Result<TxCore, String> {
+    pub(crate) fn new(codec: Codec, transport: Transport, kbps: u32, dialnorm: u8, ssrc: u32, label: &str) -> Result<TransmitCore, String> {
         if codec == Codec::Opus && transport == Transport::Rtp {
-            return Ok(TxCore::Opus(OpusTx::new(kbps, ssrc)?, Vec::new()));
+            return Ok(TransmitCore::Opus(OpusTransmitter::new(kbps, ssrc)?, Vec::new()));
         }
-        let (aac_enc, _, _) = gst::elements();
-        let child = GstChild::start(label, &gst::tx_text(codec, transport, kbps, dialnorm, &aac_enc))?;
-        Ok(TxCore::Gst(child, (transport == Transport::Rtp).then(Deframer::default)))
+        let (aac_encoder, _, _) = gstreamer::elements();
+        let child = GstreamerChild::start(label, &gstreamer::transmit_text(codec, transport, kbps, dialnorm, &aac_encoder))?;
+        Ok(TransmitCore::Gstreamer(child, (transport == Transport::Rtp).then(Deframer::default)))
     }
 
-    /// Takes interleaved stereo samples. Why: the paced reader gives each 5 ms of the flow.
-    pub(crate) fn push(&mut self, inter: &[f32]) -> Result<(), String> {
+    /// Takes interleaved stereo samples. Why: the paced reader gives each 5 milliseconds of the flow.
+    pub(crate) fn push(&mut self, interleaved: &[f32]) -> Result<(), String> {
         match self {
-            TxCore::Opus(e, out) => {
-                out.extend(e.push(inter));
+            TransmitCore::Opus(encoder, out) => {
+                out.extend(encoder.push(interleaved));
                 Ok(())
             }
-            TxCore::Gst(c, _) => {
-                let bytes: Vec<u8> = inter.iter().flat_map(|v| v.to_le_bytes()).collect();
-                if c.write(&bytes) { Ok(()) } else { Err(format!("GStreamer stopped: {}", c.last_error())) }
+            TransmitCore::Gstreamer(child, _) => {
+                let bytes: Vec<u8> = interleaved.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                if child.write(&bytes) { Ok(()) } else { Err(format!("GStreamer stopped: {}", child.last_error())) }
             }
         }
     }
@@ -249,11 +249,11 @@ impl TxCore {
     /// Gives what is ready to send: RTP packets, or HTTP stream chunks. Why: the sender writes them to the sink.
     pub(crate) fn pull(&mut self) -> Vec<Vec<u8>> {
         match self {
-            TxCore::Opus(_, out) => std::mem::take(out),
-            TxCore::Gst(c, d) => {
-                let chunks: Vec<Vec<u8>> = c.out.try_iter().collect();
-                match d {
-                    Some(d) => chunks.iter().flat_map(|b| d.push(b)).collect(),
+            TransmitCore::Opus(_, out) => std::mem::take(out),
+            TransmitCore::Gstreamer(child, deframer) => {
+                let chunks: Vec<Vec<u8>> = child.out.try_iter().collect();
+                match deframer {
+                    Some(deframer) => chunks.iter().flat_map(|chunk| deframer.push(chunk)).collect(),
                     None => chunks,
                 }
             }
@@ -264,10 +264,10 @@ impl TxCore {
 /// The receive side's codec: native Opus, or a GStreamer child; and for RTP the tracker (loss, repeats).
 ///
 /// Why: link.rs and the loopback test give it what the network gives and take the samples.
-pub(crate) struct RxCore {
+pub(crate) struct ReceiveCore {
     codec: Codec,
     transport: Transport,
-    dec: RxDec,
+    decoder: ReceiveDecoder,
     pub(crate) track: Track,
     epoch: Instant,
     pcm: Vec<f32>,
@@ -276,58 +276,58 @@ pub(crate) struct RxCore {
     pub(crate) http_bytes: u64,
 }
 
-enum RxDec {
-    Opus(OpusRx),
-    Gst(GstChild),
+enum ReceiveDecoder {
+    Opus(OpusReceiver),
+    Gstreamer(GstreamerChild),
 }
 
-impl RxCore {
+impl ReceiveCore {
     /// Makes the receive codec. Why: one call for each start of a receiving link.
-    pub(crate) fn new(codec: Codec, transport: Transport, label: &str) -> Result<RxCore, String> {
-        let dec = if codec == Codec::Opus && transport == Transport::Rtp {
-            RxDec::Opus(OpusRx::new()?)
+    pub(crate) fn new(codec: Codec, transport: Transport, label: &str) -> Result<ReceiveCore, String> {
+        let decoder = if codec == Codec::Opus && transport == Transport::Rtp {
+            ReceiveDecoder::Opus(OpusReceiver::new()?)
         } else {
-            let (_, aac_dec, mp3_dec) = gst::elements();
-            RxDec::Gst(GstChild::start(label, &gst::rx_text(codec, transport, &aac_dec, &mp3_dec))?)
+            let (_, aac_decoder, mp3_decoder) = gstreamer::elements();
+            ReceiveDecoder::Gstreamer(GstreamerChild::start(label, &gstreamer::receive_text(codec, transport, &aac_decoder, &mp3_decoder))?)
         };
-        Ok(RxCore { codec, transport, dec, track: Track::default(), epoch: Instant::now(), pcm: Vec::new(), rest: Vec::new(), http_bytes: 0 })
+        Ok(ReceiveCore { codec, transport, decoder, track: Track::default(), epoch: Instant::now(), pcm: Vec::new(), rest: Vec::new(), http_bytes: 0 })
     }
 
     /// Takes one packet (RTP) or chunk (HTTP) that arrived at `at`. Why: the network thread gives each.
     pub(crate) fn push(&mut self, data: &[u8], at: Instant) -> Result<(), String> {
         if self.transport == Transport::Http {
             self.http_bytes += data.len() as u64;
-            return match &mut self.dec {
-                RxDec::Gst(c) => {
-                    if c.write(data) { Ok(()) } else { Err(format!("GStreamer stopped: {}", c.last_error())) }
+            return match &mut self.decoder {
+                ReceiveDecoder::Gstreamer(child) => {
+                    if child.write(data) { Ok(()) } else { Err(format!("GStreamer stopped: {}", child.last_error())) }
                 }
-                RxDec::Opus(_) => Ok(()),
+                ReceiveDecoder::Opus(_) => Ok(()),
             };
         }
         let repeat = self.codec != Codec::Opus;
         let Got::Packet { repeats, rtp } = self.track.packet(data, at, self.epoch, self.codec.clock(), repeat) else { return Ok(()) };
-        match &mut self.dec {
-            RxDec::Opus(d) => {
-                let pcm = d.packet(rtp.ts, rtp.payload);
+        match &mut self.decoder {
+            ReceiveDecoder::Opus(decoder) => {
+                let pcm = decoder.packet(rtp.timestamp, rtp.payload);
                 self.pcm.extend(pcm);
                 Ok(())
             }
-            RxDec::Gst(c) => {
-                let mut all: Vec<u8> = repeats.iter().flat_map(|p| rtp::frame(p)).collect();
+            ReceiveDecoder::Gstreamer(child) => {
+                let mut all: Vec<u8> = repeats.iter().flat_map(|repeat| rtp::frame(repeat)).collect();
                 all.extend(rtp::frame(data));
-                if c.write(&all) { Ok(()) } else { Err(format!("GStreamer stopped: {}", c.last_error())) }
+                if child.write(&all) { Ok(()) } else { Err(format!("GStreamer stopped: {}", child.last_error())) }
             }
         }
     }
 
     /// Gives the decoded interleaved stereo samples so far. Why: the jitter buffer takes them.
     pub(crate) fn pull(&mut self) -> Vec<f32> {
-        if let RxDec::Gst(c) = &mut self.dec {
-            for b in c.out.try_iter() {
-                self.rest.extend(b);
+        if let ReceiveDecoder::Gstreamer(child) = &mut self.decoder {
+            for chunk in child.out.try_iter() {
+                self.rest.extend(chunk);
             }
             let whole = self.rest.len() / 8 * 8;
-            self.pcm.extend(self.rest[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            self.pcm.extend(self.rest[..whole].chunks_exact(4).map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])));
             self.rest.drain(..whole);
         }
         std::mem::take(&mut self.pcm)
@@ -335,31 +335,31 @@ impl RxCore {
 
     /// Gives the samples that libopus concealed (each channel). Why: the face shows them on the pointer.
     pub(crate) fn concealed(&self) -> u64 {
-        match &self.dec {
-            RxDec::Opus(d) => d.concealed,
-            RxDec::Gst(_) => 0,
+        match &self.decoder {
+            ReceiveDecoder::Opus(decoder) => decoder.concealed,
+            ReceiveDecoder::Gstreamer(_) => 0,
         }
     }
 
     /// Gives the last GStreamer error, or "" while it runs. Why: the face shows why a link has no audio.
-    pub(crate) fn gst_error(&mut self) -> String {
-        match &mut self.dec {
-            RxDec::Gst(c) => {
-                if c.alive() { String::new() } else { format!("GStreamer stopped: {}", c.last_error()) }
+    pub(crate) fn gstreamer_error(&mut self) -> String {
+        match &mut self.decoder {
+            ReceiveDecoder::Gstreamer(child) => {
+                if child.alive() { String::new() } else { format!("GStreamer stopped: {}", child.last_error()) }
             }
-            RxDec::Opus(_) => String::new(),
+            ReceiveDecoder::Opus(_) => String::new(),
         }
     }
 }
 
 /// Splits interleaved stereo into two channels. Why: the jitter buffer and the ring are planar.
-pub(crate) fn planar(inter: &[f32]) -> Vec<Vec<f64>> {
-    let mut c = vec![Vec::new(), Vec::new()];
-    for f in inter.chunks_exact(2) {
-        c[0].push(f[0] as f64);
-        c[1].push(f[1] as f64);
+pub(crate) fn planar(interleaved: &[f32]) -> Vec<Vec<f64>> {
+    let mut channels = vec![Vec::new(), Vec::new()];
+    for frame in interleaved.chunks_exact(2) {
+        channels[0].push(frame[0] as f64);
+        channels[1].push(frame[1] as f64);
     }
-    c
+    channels
 }
 
 /// The counts of one side of a link, for GET /api/codec. Why: the threads write them, the API reads them.
@@ -373,8 +373,8 @@ pub(crate) struct Stats {
     pub lost: u64,
     pub late: u64,
     pub loss: f64,
-    pub jitter_ms: f64,
-    pub buffer_ms: u32,
+    pub jitter_milliseconds: f64,
+    pub buffer_milliseconds: u32,
     pub slips: u64,
     pub concealed: u64,
     pub live: bool,
@@ -386,13 +386,13 @@ pub(crate) struct Stats {
 }
 
 impl Stats {
-    /// Adds `n` bytes and renews the bit rate once a second. Why: the face shows kb/s.
-    fn count(&mut self, n: u64) {
-        self.bytes += n;
+    /// Adds `byte_count` bytes and renews the bit rate once a second. Why: the face shows kilobits per second.
+    fn count(&mut self, byte_count: u64) {
+        self.bytes += byte_count;
         let now = Instant::now();
         match self.mark {
-            Some((t, b)) if now.duration_since(t) >= Duration::from_secs(1) => {
-                self.kbps = (self.bytes - b) as f64 * 8.0 / 1000.0 / now.duration_since(t).as_secs_f64();
+            Some((then, bytes_then)) if now.duration_since(then) >= Duration::from_secs(1) => {
+                self.kbps = (self.bytes - bytes_then) as f64 * 8.0 / 1000.0 / now.duration_since(then).as_secs_f64();
                 self.mark = Some((now, self.bytes));
             }
             None => self.mark = Some((now, self.bytes)),
@@ -410,39 +410,39 @@ pub(crate) struct Run {
 impl Drop for Run {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
 
-/// Gives the flow id of link `n`'s receive side. Why: one name rule for the Tap, the router and the face.
-pub fn rx_flow(n: usize) -> String {
-    format!("wbs-codec-rx-{n}")
+/// Gives the flow id of link `link_number`'s receive side. Why: one name rule for the Tap, the router and the face.
+pub fn receive_flow(link_number: usize) -> String {
+    format!("wbs-codec-rx-{link_number}")
 }
 
-/// Starts the send side of link `n`. Why: lib.rs calls it when TX is turned on or its settings change.
-pub(crate) fn start_tx(n: usize, cfg: TxCfg, stats: Arc<Mutex<Stats>>) -> Run {
+/// Starts the send side of link `link_number`. Why: lib.rs calls it when the send side is turned on or its settings change.
+pub(crate) fn start_transmit(link_number: usize, configuration: TransmitConfiguration, stats: Arc<Mutex<Stats>>) -> Run {
     let stop = Arc::new(AtomicBool::new(false));
-    let s2 = stop.clone();
-    let thread = wbs_common::spawn_named("codec-tx", move || tx_loop(n, cfg, stats, s2));
+    let thread_stop = stop.clone();
+    let thread = wbs_common::spawn_named("codec-tx", move || transmit_loop(link_number, configuration, stats, thread_stop));
     Run { stop, thread: Some(thread) }
 }
 
 /// Sets the error of a side. Why: every failure is shown on the face the same way.
-fn fail(stats: &Arc<Mutex<Stats>>, e: impl Into<String>) {
-    let mut s = stats.lock().unwrap_or_else(|e| e.into_inner());
-    s.error = e.into();
-    s.live = false;
+fn fail(stats: &Arc<Mutex<Stats>>, error: impl Into<String>) {
+    let mut side = stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    side.error = error.into();
+    side.live = false;
 }
 
-/// The send thread: each 5 ms it reads the flow's new samples, codes them and sends what is ready.
+/// The send thread: each 5 milliseconds it reads the flow's new samples, codes them and sends what is ready.
 ///
 /// Why: the codec and the network must never hold the Tap's audio; a failure is shown and tried again each 2 s.
-fn tx_loop(n: usize, cfg: TxCfg, stats: Arc<Mutex<Stats>>, stop: Arc<AtomicBool>) {
-    let label = format!("CODEC LINK {n} TX");
-    let agile = cfg.agile && cfg.preset.is_none() && cfg.codec == Codec::Ac3;
-    let mut dn = cfg.dialnorm_start();
+fn transmit_loop(link_number: usize, configuration: TransmitConfiguration, stats: Arc<Mutex<Stats>>, stop: Arc<AtomicBool>) {
+    let label = format!("CODEC LINK {link_number} TX");
+    let agile = configuration.agile && configuration.preset.is_none() && configuration.codec == Codec::Ac3;
+    let mut dialnorm = configuration.dialnorm_start();
     let mut moved = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if let Some(why) = wbs_common::profile::refuse_transmit() {
@@ -450,255 +450,255 @@ fn tx_loop(n: usize, cfg: TxCfg, stats: Arc<Mutex<Stats>>, stop: Arc<AtomicBool>
             sleep_unless(&stop, 2000);
             continue;
         }
-        let ssrc = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())) ^ (n as u32) << 24;
-        let sink = match cfg.transport {
-            Transport::Rtp => Sink::udp(&cfg.host, cfg.port, cfg.ttl),
-            Transport::Http => Sink::http(&cfg.host, cfg.port, &cfg.mount, &cfg.password, cfg.codec.mime(), &label),
+        let ssrc = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since_epoch| since_epoch.subsec_nanos())) ^ (link_number as u32) << 24;
+        let sink = match configuration.transport {
+            Transport::Rtp => Sink::udp(&configuration.host, configuration.port, configuration.ttl),
+            Transport::Http => Sink::http(&configuration.host, configuration.port, &configuration.mount, &configuration.password, configuration.codec.mime(), &label),
         };
-        let (mut sink, mut core) = match sink.and_then(|s| TxCore::new(cfg.codec, cfg.transport, cfg.kbps, dn, ssrc, &label).map(|c| (s, c))) {
-            Ok(v) => v,
-            Err(e) => {
-                fail(&stats, e);
+        let (mut sink, mut core) = match sink.and_then(|sink| TransmitCore::new(configuration.codec, configuration.transport, configuration.kbps, dialnorm, ssrc, &label).map(|core| (sink, core))) {
+            Ok(opened) => opened,
+            Err(error) => {
+                fail(&stats, error);
                 sleep_unless(&stop, 2000);
                 continue;
             }
         };
         {
-            let mut s = stats.lock().unwrap_or_else(|e| e.into_inner());
-            s.running = true;
-            s.dialnorm = if cfg.codec == Codec::Ac3 { dn } else { 0 };
+            let mut side = stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            side.running = true;
+            side.dialnorm = if configuration.codec == Codec::Ac3 { dialnorm } else { 0 };
         }
         let mut looked = Instant::now();
         let (mut reader, mut cursor, mut tries) = (None::<Reader>, 0usize, Instant::now() - Duration::from_secs(10));
         let mut peak = Vec::new();
-        let mut err = String::new();
-        while !stop.load(Ordering::Relaxed) && err.is_empty() {
+        let mut failure = String::new();
+        while !stop.load(Ordering::Relaxed) && failure.is_empty() {
             std::thread::sleep(Duration::from_millis(5));
             // AGILE: each 5 s the M437's reading of the input; a new dialnorm starts the encoder again.
             if agile && looked.elapsed() >= Duration::from_secs(5) {
                 looked = Instant::now();
-                let q = format!("flow={}", cfg.src);
-                let v = wbs_plugin::route_get("/api/programme", &q).and_then(|r| wbs_plugin::params::reply_value(&r)).unwrap_or_default();
-                if let Some(d) = agile_next(dn, v["programme"].as_f64(), v["blocks"].as_u64().unwrap_or(0)).filter(|_| moved.elapsed() >= AGILE_EVERY) {
-                    wbs_log::info("codec", &format!("{label}: AGILE dialnorm {dn} -> {d} (PROGRAMME {} LKFS)", v["programme"]));
-                    (dn, moved) = (d, Instant::now());
+                let query = format!("flow={}", configuration.source);
+                let reply = wbs_plugin::route_get("/api/programme", &query).and_then(|response| wbs_plugin::params::reply_value(&response)).unwrap_or_default();
+                if let Some(next_dialnorm) = agile_next(dialnorm, reply["programme"].as_f64(), reply["blocks"].as_u64().unwrap_or(0)).filter(|_| moved.elapsed() >= AGILE_EVERY) {
+                    wbs_log::info("codec", &format!("{label}: AGILE dialnorm {dialnorm} -> {next_dialnorm} (PROGRAMME {} LKFS)", reply["programme"]));
+                    (dialnorm, moved) = (next_dialnorm, Instant::now());
                     break;
                 }
             }
             if reader.is_none() && tries.elapsed() >= Duration::from_secs(1) {
                 tries = Instant::now();
-                match Reader::open(&cfg.src) {
-                    Some(r) if r.rate() == RATE => {
-                        cursor = r.head().unwrap_or(0);
-                        reader = Some(r);
-                        stats.lock().unwrap_or_else(|e| e.into_inner()).error.clear();
+                match Reader::open(&configuration.source) {
+                    Some(opened_reader) if opened_reader.rate() == RATE => {
+                        cursor = opened_reader.head().unwrap_or(0);
+                        reader = Some(opened_reader);
+                        stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).error.clear();
                     }
-                    Some(r) => fail(&stats, format!("{}: {} Hz (48 kHz only)", cfg.src, r.rate())),
-                    None => fail(&stats, if cfg.src.is_empty() { "no input".to_string() } else { format!("{} not found", cfg.src) }),
+                    Some(other_reader) => fail(&stats, format!("{}: {} Hz (48 kHz only)", configuration.source, other_reader.rate())),
+                    None => fail(&stats, if configuration.source.is_empty() { "no input".to_string() } else { format!("{} not found", configuration.source) }),
                 }
             }
-            if let Some(r) = &reader {
-                let Some(head) = r.head() else {
+            if let Some(open_reader) = &reader {
+                let Some(head) = open_reader.head() else {
                     reader = None;
                     continue;
                 };
-                let len = r.len().max(1);
-                let mut a = (head + len - cursor) % len;
-                if a > MAX_BLOCK {
-                    cursor = (head + len - MAX_BLOCK) % len;
-                    a = MAX_BLOCK;
+                let ring_length = open_reader.len().max(1);
+                let mut available = (head + ring_length - cursor) % ring_length;
+                if available > MAX_BLOCK {
+                    cursor = (head + ring_length - MAX_BLOCK) % ring_length;
+                    available = MAX_BLOCK;
                 }
-                if a > 0 {
-                    let block = r.read(cursor, a);
-                    cursor = (cursor + a) % len;
-                    let (l, rr) = match block.as_slice() {
+                if available > 0 {
+                    let block = open_reader.read(cursor, available);
+                    cursor = (cursor + available) % ring_length;
+                    let (left, right) = match block.as_slice() {
                         [] => continue,
                         [m] => (m.clone(), m.clone()),
-                        [l, r, ..] => (l.clone(), r.clone()),
+                        [left_channel, right_channel, ..] => (left_channel.clone(), right_channel.clone()),
                     };
-                    peaks(&[l.clone(), rr.clone()], &mut peak);
-                    let inter: Vec<f32> = l.iter().zip(&rr).flat_map(|(a, b)| [*a, *b]).collect();
-                    if let Err(e) = core.push(&inter) {
-                        err = e;
+                    peaks(&[left.clone(), right.clone()], &mut peak);
+                    let interleaved: Vec<f32> = left.iter().zip(&right).flat_map(|(left_sample, right_sample)| [*left_sample, *right_sample]).collect();
+                    if let Err(error) = core.push(&interleaved) {
+                        failure = error;
                     }
                 }
             }
             let mut sent = (0u64, 0u64);
-            for p in core.pull() {
-                if let Err(e) = sink.send(&p) {
+            for packet in core.pull() {
+                if let Err(error) = sink.send(&packet) {
                     // UDP to an unreachable far end gives an error each packet; only HTTP ends on it.
-                    if cfg.transport == Transport::Http {
-                        err = format!("the server closed: {e}");
+                    if configuration.transport == Transport::Http {
+                        failure = format!("the server closed: {error}");
                         break;
                     }
                     continue;
                 }
                 sent.0 += 1;
-                sent.1 += p.len() as u64;
+                sent.1 += packet.len() as u64;
             }
-            let mut s = stats.lock().unwrap_or_else(|e| e.into_inner());
+            let mut side = stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if sent.0 > 0 {
-                s.packets += sent.0;
-                s.live = true;
+                side.packets += sent.0;
+                side.live = true;
             }
-            s.count(sent.1);
-            s.peak = peak.clone();
+            side.count(sent.1);
+            side.peak = peak.clone();
         }
-        if !err.is_empty() {
-            fail(&stats, err);
+        if !failure.is_empty() {
+            fail(&stats, failure);
             sleep_unless(&stop, 2000);
         }
     }
-    let mut s = stats.lock().unwrap_or_else(|e| e.into_inner());
-    s.running = false;
-    s.live = false;
+    let mut side = stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    side.running = false;
+    side.live = false;
 }
 
-/// Sleeps `ms`, waking early on `stop`. Why: a stopped link must end at once, not after its retry wait.
-fn sleep_unless(stop: &AtomicBool, ms: u64) {
-    let until = Instant::now() + Duration::from_millis(ms);
+/// Sleeps `milliseconds`, waking early on `stop`. Why: a stopped link must end at once, not after its retry wait.
+fn sleep_unless(stop: &AtomicBool, milliseconds: u64) {
+    let until = Instant::now() + Duration::from_millis(milliseconds);
     while Instant::now() < until && !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// Starts the receive side of link `n`. Why: lib.rs calls it when RX is turned on or its settings change.
-pub(crate) fn start_rx(n: usize, cfg: RxCfg, label: String, stats: Arc<Mutex<Stats>>) -> Run {
+/// Starts the receive side of link `link_number`. Why: lib.rs calls it when the receive side is turned on or its settings change.
+pub(crate) fn start_receive(link_number: usize, configuration: ReceiveConfiguration, label: String, stats: Arc<Mutex<Stats>>) -> Run {
     let stop = Arc::new(AtomicBool::new(false));
-    let s2 = stop.clone();
-    let thread = wbs_common::spawn_named("codec-rx", move || rx_loop(n, cfg, label, stats, s2));
+    let thread_stop = stop.clone();
+    let thread = wbs_common::spawn_named("codec-rx", move || receive_loop(link_number, configuration, label, stats, thread_stop));
     Run { stop, thread: Some(thread) }
 }
 
-/// The receive thread: the network's packets into the codec, the samples into the jitter buffer, and each 5 ms the
-/// due samples on the TAI clock into `wbs-codec-rx-<n>`.
+/// The receive thread: the network's packets into the codec, the samples into the jitter buffer, and each 5 milliseconds the
+/// due samples on the TAI (International Atomic Time) clock into `wbs-codec-rx-<n>`.
 ///
 /// Why: the flow moves on the Tap's clock whatever the network does; a gap shows as a slip, never as a stall.
-fn rx_loop(n: usize, cfg: RxCfg, label: String, stats: Arc<Mutex<Stats>>, stop: Arc<AtomicBool>) {
-    let (tx, rx) = channel::<(Vec<u8>, Instant)>();
-    let net_err = Arc::new(Mutex::new(String::new()));
+fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: String, stats: Arc<Mutex<Stats>>, stop: Arc<AtomicBool>) {
+    let (packet_sender, packet_receiver) = channel::<(Vec<u8>, Instant)>();
+    let network_error = Arc::new(Mutex::new(String::new()));
     let net_stop = Arc::new(AtomicBool::new(false));
-    let opened = match cfg.transport {
+    let opened = match configuration.transport {
         Transport::Rtp => {
-            let group = cfg.group.parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_multicast);
-            net::udp_source(cfg.port, group, tx, net_stop.clone())
+            let group = configuration.group.parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_multicast);
+            net::udp_source(configuration.port, group, packet_sender, net_stop.clone())
         }
         Transport::Http => {
-            net::http_source(cfg.url.clone(), tx, net_stop.clone(), net_err.clone());
+            net::http_source(configuration.url.clone(), packet_sender, net_stop.clone(), network_error.clone());
             Ok(())
         }
     };
-    if let Err(e) = opened {
-        fail(&stats, e);
+    if let Err(error) = opened {
+        fail(&stats, error);
         return;
     }
-    let mut core = match RxCore::new(cfg.codec, cfg.transport, &label) {
-        Ok(c) => c,
-        Err(e) => {
-            fail(&stats, e);
+    let mut core = match ReceiveCore::new(configuration.codec, configuration.transport, &label) {
+        Ok(core) => core,
+        Err(error) => {
+            fail(&stats, error);
             net_stop.store(true, Ordering::Relaxed);
             return;
         }
     };
-    let e = engine();
-    let fid = rx_flow(n);
-    let flow = Arc::new(MxlFlow::new(&e.shm_base_dir(), &e.domain_id(), &fid, &label, RATE, 2, RATE as usize * RING_S, 256, "rack"));
+    let mxl_engine = engine();
+    let flow_id = receive_flow(link_number);
+    let flow = Arc::new(MxlFlow::new(&mxl_engine.shm_base_dir(), &mxl_engine.domain_id(), &flow_id, &label, RATE, 2, RATE as usize * RING_S, 256, "rack"));
     wbs_mxl::register_flow(flow.clone());
-    stats.lock().unwrap_or_else(|e| e.into_inner()).running = true;
-    let mut fifo = Fifo::with_frame(2, RATE, cfg.jitter_ms, cfg.codec.frame());
+    stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running = true;
+    let mut fifo = Fifo::with_frame(2, RATE, configuration.jitter_milliseconds, configuration.codec.frame());
     let mut writer = ClockedWriter::default();
     let (mut slips_before, mut writing, mut last) = (0u64, false, None::<Instant>);
     let mut peak = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         let mut got = 0u64;
         let mut bytes = 0u64;
-        let mut err = String::new();
-        match rx.recv_timeout(Duration::from_millis(2)) {
-            Ok((b, at)) => {
-                bytes += b.len() as u64;
+        let mut failure = String::new();
+        match packet_receiver.recv_timeout(Duration::from_millis(2)) {
+            Ok((packet, at)) => {
+                bytes += packet.len() as u64;
                 got += 1;
-                if let Err(e) = core.push(&b, at) {
-                    err = e;
+                if let Err(error) = core.push(&packet, at) {
+                    failure = error;
                 }
-                for (b, at) in rx.try_iter() {
-                    bytes += b.len() as u64;
+                for (packet, at) in packet_receiver.try_iter() {
+                    bytes += packet.len() as u64;
                     got += 1;
-                    if let Err(e) = core.push(&b, at) {
-                        err = e;
+                    if let Err(error) = core.push(&packet, at) {
+                        failure = error;
                     }
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => err = "the network side ended".into(),
+            Err(RecvTimeoutError::Disconnected) => failure = "the network side ended".into(),
         }
         let pcm = core.pull();
         if !pcm.is_empty() {
-            let chans = planar(&pcm);
-            peaks_f64(&chans, &mut peak);
-            fifo.push(&chans);
+            let channels = planar(&pcm);
+            peaks_f64(&channels, &mut peak);
+            fifo.push(&channels);
             last = Some(Instant::now());
         }
         let now = Instant::now();
-        let live = last.is_some_and(|t| now.duration_since(t) <= HOLD);
+        let live = last.is_some_and(|last_audio| now.duration_since(last_audio) <= HOLD);
         if !live && writing {
             // The far end stopped: the head ages, and the next audio starts a new writer at "now".
             writing = false;
             slips_before += writer.slips;
             writer = ClockedWriter::default();
-            fifo = Fifo::with_frame(2, RATE, cfg.jitter_ms, cfg.codec.frame());
-            peak.iter_mut().for_each(|p| *p = 0.0);
+            fifo = Fifo::with_frame(2, RATE, configuration.jitter_milliseconds, configuration.codec.frame());
+            peak.iter_mut().for_each(|peak_value| *peak_value = 0.0);
         }
         if live {
             writing = true;
-            let t = media_now(RATE);
-            let due = writer.due(t, RATE).min(MAX_BLOCK);
+            let media_time = media_now(RATE);
+            let due = writer.due(media_time, RATE).min(MAX_BLOCK);
             if due >= STEP {
-                let chans = fifo.take(due);
-                writer.write_at(&flow, t, &chans);
+                let channels = fifo.take(due);
+                writer.write_at(&flow, media_time, &channels);
             }
         }
-        if err.is_empty() {
-            err = core.gst_error();
+        if failure.is_empty() {
+            failure = core.gstreamer_error();
         }
-        if err.is_empty() {
-            err = net_err.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if failure.is_empty() {
+            failure = network_error.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         }
-        let mut s = stats.lock().unwrap_or_else(|e| e.into_inner());
-        s.error = err;
-        s.packets += got;
-        s.count(bytes);
-        s.lost = core.track.lost;
-        s.late = core.track.late;
-        s.loss = core.track.loss();
-        s.jitter_ms = core.track.jitter_ms(cfg.codec.clock());
-        s.buffer_ms = (fifo.len() as f64 * 1000.0 / RATE as f64).round() as u32;
-        s.slips = slips_before + writer.slips + fifo.underruns + fifo.overruns;
-        s.concealed = core.concealed();
-        s.live = live;
-        s.peak = peak.clone();
+        let mut side = stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        side.error = failure;
+        side.packets += got;
+        side.count(bytes);
+        side.lost = core.track.lost;
+        side.late = core.track.late;
+        side.loss = core.track.loss();
+        side.jitter_milliseconds = core.track.jitter_milliseconds(configuration.codec.clock());
+        side.buffer_milliseconds = (fifo.buffered_samples() as f64 * 1000.0 / RATE as f64).round() as u32;
+        side.slips = slips_before + writer.slips + fifo.underruns + fifo.overruns;
+        side.concealed = core.concealed();
+        side.live = live;
+        side.peak = peak.clone();
     }
     net_stop.store(true, Ordering::Relaxed);
     wbs_mxl::unregister_flow(&flow.flow_id);
     flow.close();
-    let mut s = stats.lock().unwrap_or_else(|e| e.into_inner());
-    s.running = false;
-    s.live = false;
+    let mut side = stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    side.running = false;
+    side.live = false;
 }
 
-/// Gives the level of a peak in dBFS (−120 for silence). Why: the face's bars read dBFS.
-fn dbfs(p: f32) -> f64 {
-    if p > 1e-6 { (20.0 * (p as f64).log10() * 10.0).round() / 10.0 } else { -120.0 }
+/// Gives the level of a peak in decibels full scale (−120 for silence). Why: the face's bars read decibels full scale.
+fn dbfs(peak: f32) -> f64 {
+    if peak > 1e-6 { (20.0 * (peak as f64).log10() * 10.0).round() / 10.0 } else { -120.0 }
 }
 
-/// Gives a side's counts as JSON. Why: GET /api/codec.
-pub(crate) fn stats_json(s: &Stats) -> Value {
+/// Gives a side's counts as JSON (JavaScript Object Notation). Why: GET /api/codec.
+pub(crate) fn stats_json(stats: &Stats) -> Value {
     json!({
-        "running": s.running, "live": s.live, "error": s.error, "packets": s.packets,
-        "kbps_now": (s.kbps * 10.0).round() / 10.0, "lost": s.lost, "late": s.late,
-        "loss": (s.loss * 10000.0).round() / 10000.0, "net_jitter_ms": (s.jitter_ms * 10.0).round() / 10.0,
-        "buffer_ms": s.buffer_ms, "slips": s.slips, "concealed": s.concealed,
-        "dbfs": s.peak.iter().map(|p| dbfs(*p)).collect::<Vec<_>>(),
-        "dialnorm_now": (s.dialnorm > 0).then_some(s.dialnorm),
+        "running": stats.running, "live": stats.live, "error": stats.error, "packets": stats.packets,
+        "kbps_now": (stats.kbps * 10.0).round() / 10.0, "lost": stats.lost, "late": stats.late,
+        "loss": (stats.loss * 10000.0).round() / 10000.0, "net_jitter_ms": (stats.jitter_milliseconds * 10.0).round() / 10.0,
+        "buffer_ms": stats.buffer_milliseconds, "slips": stats.slips, "concealed": stats.concealed,
+        "dbfs": stats.peak.iter().map(|peak| dbfs(*peak)).collect::<Vec<_>>(),
+        "dialnorm_now": (stats.dialnorm > 0).then_some(stats.dialnorm),
     })
 }
 
@@ -708,14 +708,14 @@ mod tests {
 
     #[test]
     fn names_round_trip() {
-        for c in [Codec::Opus, Codec::Mp3, Codec::Aac, Codec::Ac3] {
-            assert_eq!(Codec::parse(c.name()), Some(c));
+        for codec in [Codec::Opus, Codec::Mp3, Codec::Aac, Codec::Ac3] {
+            assert_eq!(Codec::parse(codec.name()), Some(codec));
         }
         assert_eq!(Transport::parse("http"), Some(Transport::Http));
         assert_eq!(Codec::parse("flac"), None);
-        assert_eq!(rx_flow(3), "wbs-codec-rx-3");
-        assert_eq!(LinkCfg::default_for(1).rx.port, 5200);
-        assert_eq!(LinkCfg::default_for(10).tx.port, 5218);
+        assert_eq!(receive_flow(3), "wbs-codec-rx-3");
+        assert_eq!(LinkConfiguration::default_for(1).receive.port, 5200);
+        assert_eq!(LinkConfiguration::default_for(10).transmit.port, 5218);
         assert_eq!(planar(&[1.0, 2.0, 3.0, 4.0]), vec![vec![1.0, 3.0], vec![2.0, 4.0]]);
     }
 }
