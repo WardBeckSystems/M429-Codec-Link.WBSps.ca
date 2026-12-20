@@ -262,9 +262,9 @@ export class CodecView {
   /** Gives the API call of the control under the pointer (null: not one of this rack). Why: the API hover. */
   private apiOf(element: Element): ApiTarget | null {
     if (!this.element.contains(element)) return null;
-    const target = element as HTMLElement, module = target.closest<HTMLElement>('[data-cdc]');
-    if (!module) return null;
-    const linkNumber = +module.dataset.cdc!, link = codec.state.links[linkNumber - 1]!, linkIndex = linkNumber - 1;
+    const target = element as HTMLElement, moduleElement = target.closest<HTMLElement>('[data-cdc]');
+    if (!moduleElement) return null;
+    const linkNumber = +moduleElement.dataset.cdc!, link = codec.state.links[linkNumber - 1]!, linkIndex = linkNumber - 1;
     const module = `M429 CODEC LINK ${linkNumber}`, does = 'MP3 / AAC / Opus to and from one far address';
     const post = (control: string, value: string, range: string, body: Record<string, unknown>, read: string): ApiTarget =>
       ({ module, does, control, value, range, method: 'POST', path: '/api/codec', body: { link: linkNumber, ...body }, read: `/api/codec → .links[${linkIndex}].${read}` });
