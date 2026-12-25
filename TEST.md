@@ -22,6 +22,7 @@ Unit tests:
   repeat. A late packet is dropped, and the numbers wrap. A long outage is not filled.
 - Opus: frames round-trip, and a lost frame is concealed (FEC and PLC).
 - The jitter buffer: jittered frames pass, a fixed frame does not grow with a burst, and empty and full each count one.
+- The dialnorm modes (FIXED, PRESET, AGILE) and the signal path of a receive flow.
 - The pipelines, base64, the source request, an HTTP source streaming to a server on this machine, the field
   checks, and a status that never gives the password.
 

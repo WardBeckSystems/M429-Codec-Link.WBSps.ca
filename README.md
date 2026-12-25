@@ -6,19 +6,19 @@
 | **M429 Codec Link Module** | MP3, AAC, AC-3 AND OPUS OVER THE INTERNET | [#codec](https://xtm.wbsps.ca/#codec) | new module | [wbs-codec](https://github.com/WardBeckSystems/M429-Codec-Link.WBSps.ca/tree/main/rust/src) |
 <!-- /made:top -->
 
-MP3, AAC and Opus to and from one far address over the internet, for the Ward-Beck Audio Tap and the XTM
+MP3, AAC (Advanced Audio Coding), Opus and AC-3 to and from one far address over the internet, for the Ward-Beck Audio Tap and the XTM
 ([XTM.WBSps.ca#123](https://github.com/WardBeckSystems/XTM.WBSps.ca/issues/123)).
 
-On a broadcast job: a remote commentary position, a return feed to the studio, an IFB over the internet, or a stream
+On a broadcast job: a remote commentary position, a return feed to the studio, an IFB (Interruptible Foldback) over the internet, or a stream
 to a station's web player.
 
 The XTM shows it under **MOIP → CODEC**: ten M429 modules, one for each link.
 
 Each link has two sides:
 
-- **SEND:** any 48 kHz flow (its first two channels; a mono flow goes to both) is coded and sent. It goes over RTP to
+- **SEND:** any 48 kHz flow (its first two channels; a mono flow goes to both) is coded and sent. It goes over RTP (Real-time Transport Protocol) to
   one far address (unicast), or to a multicast group. It can also go over HTTP as a source on a streaming server.
-- **RECEIVE:** RTP on a UDP port (unicast, or a multicast group that it joins), or an HTTP stream URL. The audio is
+- **RECEIVE:** RTP on a UDP (User Datagram Protocol) port (unicast, or a multicast group that it joins), or an HTTP stream URL. The audio is
   decoded and goes through a jitter buffer. It is then written on the Tap's clock into the flow **`wbs-codec-rx-<n>`**
   (48 kHz, 2 channels), for the router.
 
@@ -111,8 +111,18 @@ The Tap answers on `http://localhost:8467`. The answers below are from a Tap wit
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /api/codec` | | `{model, links: [{n, name, tx: {on, src, codec, transport, kbps, host, port, mount, has_password, ttl, stats}, rx: {on, codec, transport, port, group, url, jitter_ms, flow, stats}}], kbps, gstreamer: {launch, missing}}`. `stats`: `{running, live, error, packets, kbps_now, lost, late, loss, net_jitter_ms, buffer_ms, slips, concealed, dbfs}`. The password is never given. |
+| `GET /api/codec` | | `{model, links: [{n, name, tx: {on, src, codec, transport, kbps, host, port, mount, has_password, ttl, dialnorm, dialmode, presets, preset, stats}, rx: {on, codec, transport, port, group, url, jitter_ms, flow, stats}}], kbps, gstreamer: {launch, missing}}`. `stats`: `{running, live, error, packets, kbps_now, lost, late, loss, net_jitter_ms, buffer_ms, slips, concealed, dbfs, dialnorm_now}`. The password is never given. |
 | `POST /api/codec` | `{"link": n, "name"?, "tx"?: {…}, "rx"?: {…}}`, any of the fields above (`tx.password` too) | The new GET answer. A side whose settings changed starts again. A bad field gives 400 `{"error"}` and changes nothing. Saved in `codec.json` beside the Tap log. |
+
+Send fields: `on`, `src`, `codec`, `transport`, `kbps`, `host`, `port`, `mount`, `password`, `ttl` (1 … 255),
+`dialnorm`, `dialmode` (`fixed`, `preset`, `agile`), `presets` (four values), `preset` (`A` … `D`).
+Receive fields: `on`, `codec`, `transport`, `port` (1024 … 65535), `group`, `url`, `jitter_ms` (20 … 2000).
+`name` has a maximum of 8 characters. `link` is 1 … 10.
+
+```sh
+curl -s localhost:8467/api/codec -d '{"link":1,"tx":{"host":"192.0.2.20","port":5200,"codec":"opus","on":true}}'
+curl -s localhost:8467/api/codec -d '{"link":1,"rx":{"port":5200,"codec":"opus","on":true}}'
+```
 
 Codecs: `opus`, `mp3`, `aac`, `ac3`. `tx.dialnorm`: 1 … 31 (AC-3 only; 0 is refused). Transports: `rtp`, `http`. Bit rates: 32, 48, 64, 96, 128, 160, 192, 256, 320 kb/s.
 
@@ -127,16 +137,17 @@ Crate [`wbs-codec`](https://github.com/WardBeckSystems/M429-Codec-Link.WBSps.ca/
 |---|---|
 | `enum Codec` | The codec of a link. |
 | `fn name(self) -> &'static str` (`Codec`) | Gives the name in the API. |
-| `fn parse(s: &str) -> Option<Codec>` (`Codec`) | Reads a name of the API. |
+| `fn parse(name: &str) -> Option<Codec>` (`Codec`) | Reads a name of the API. |
 | `enum Transport` | How a link travels. |
 | `fn name(self) -> &'static str` (`Transport`) | Gives the name in the API. |
-| `fn parse(s: &str) -> Option<Transport>` (`Transport`) | Reads a name of the API. |
-| `struct TxCfg` | The send settings of a link. |
-| `struct RxCfg` | The receive settings of a link. |
-| `struct LinkCfg` | The settings of one link. |
-| `fn default_for(n: usize) -> LinkCfg` (`LinkCfg`) | Gives the default of link `n`: both sides off, Opus over RTP at 128 kb/s, port 5200 + 2 (n − 1), jitter 60 ms. |
-| `fn rx_flow(n: usize) -> String` | Gives the flow id of link `n`'s receive side. |
-| `fn plug()` | Registers the CODEC LINK plugin and starts the links that codec.json has on. |
+| `fn parse(name: &str) -> Option<Transport>` (`Transport`) | Reads a name of the API. |
+| `struct TransmitConfiguration` | The send settings of a link. |
+| `fn dialnorm_start(&self) -> u8` (`TransmitConfiguration`) | The dialnorm the encoder starts with: the preset in use in PRESET mode, else `dialnorm`. |
+| `struct ReceiveConfiguration` | The receive settings of a link. |
+| `struct LinkConfiguration` | The settings of one link. |
+| `fn default_for(link_number: usize) -> LinkConfiguration` (`LinkConfiguration`) | Gives the default of link `link_number`: both sides off, Opus over RTP at 128 kilobits per second, port 5200 + 2 (link_number − 1), jitter 60 milliseconds. |
+| `fn receive_flow(link_number: usize) -> String` | Gives the flow id of link `link_number`'s receive side. |
+| `fn plug()` | Registers the CODEC LINK plugin and its signal path, and starts the links that codec.json has on. |
 | `const LINKS: usize = 10` | The number of links. |
 | `fn status() -> Value` | Gives GET /api/codec. |
 
@@ -147,9 +158,9 @@ Crate [`wbs-codec`](https://github.com/WardBeckSystems/M429-Codec-Link.WBSps.ca/
 | `const LINKS` | [web/codec.ts](web/codec.ts) | The number of links. |
 | `const fresh` | [web/codec.ts](web/codec.ts) | Gives the bucket before the first reply, and when the Tap does not answer: every link at its default. |
 | `const codec` | [web/codec.ts](web/codec.ts) | The one CODEC state of the XTM. |
-| `toText(l)` | [web/index.ts](web/index.ts) | Gives the TO text of the send side, as the keyboard edits it. |
+| `toText(link)` | [web/index.ts](web/index.ts) | Gives the TO text of the send side, as the keyboard edits it. |
 | `parseTo(text)` | [web/index.ts](web/index.ts) | Reads a TO text: HOST:PORT (RTP), or HTTP://[SOURCE:PASSWORD@]HOST[:PORT]/MOUNT (a streaming server source, port 8000 by default). |
-| `fromText(l)` | [web/index.ts](web/index.ts) | Gives the FROM text of the receive side. |
+| `fromText(link)` | [web/index.ts](web/index.ts) | Gives the FROM text of the receive side. |
 | `parseFrom(text)` | [web/index.ts](web/index.ts) | Reads a FROM text: PORT, GROUP:PORT, or an HTTP(S) URL. |
 | `class CodecView` | [web/index.ts](web/index.ts) | The view of the CODEC bucket: it draws the modules, moves the meters and handles the clicks. |
 
@@ -171,20 +182,20 @@ wbs-codec = { path = "../../Codec-Link.WBSps.ca/rust" }
 The example [rust/examples/use_it.rs](rust/examples/use_it.rs):
 
 ```rust
-//! Makes the settings of an M429 link in code: MP3 at 192 kb/s to a far codec. It sends nothing.
+//! Makes the settings of an M429 link in code: MP3 at 192 kilobits per second to a far codec. It sends nothing.
 
-use wbs_codec::{rx_flow, Codec, LinkCfg, TxCfg};
+use wbs_codec::{receive_flow, Codec, LinkConfiguration, TransmitConfiguration};
 
 fn main() {
-    let first = LinkCfg::default_for(1); // both sides off, Opus over RTP
-    let link = LinkCfg {
+    let first = LinkConfiguration::default_for(1); // both sides off, Opus over RTP (Real-time Transport Protocol)
+    let link = LinkConfiguration {
         name: "REMOTE".into(),
-        tx: TxCfg { codec: Codec::Mp3, kbps: 192, host: "codec.example".into(), ..first.tx.clone() },
+        transmit: TransmitConfiguration { codec: Codec::Mp3, kbps: 192, host: "codec.example".into(), ..first.transmit.clone() },
         ..first
     };
-    println!("{} sends {} to {}:{}", link.name, link.tx.codec.name(), link.tx.host, link.tx.port);
-    println!("its receive side writes the flow {}", rx_flow(1));
-    assert_eq!((link.tx.port, rx_flow(1).as_str()), (5200, "wbs-codec-rx-1"));
+    println!("{} sends {} to {}:{}", link.name, link.transmit.codec.name(), link.transmit.host, link.transmit.port);
+    println!("its receive side writes the flow {}", receive_flow(1));
+    assert_eq!((link.transmit.port, receive_flow(1).as_str()), (5200, "wbs-codec-rx-1"));
 }
 ```
 
@@ -213,7 +224,7 @@ npm install && npx vite
   that takes a flow can use it.
 - **In Rust:** the crate `wbs-codec` is a plugin of the Audio Tap and builds in its workspace. `plug()` registers it and
   starts the links that `codec.json` has on; `status()` gives the same answer as `GET /api/codec`. The settings types
-  (`LinkCfg`, `TxCfg`, `RxCfg`, `Codec`, `Transport`) are public. The codecs, the RTP code and the jitter buffer are private
+  (`LinkConfiguration`, `TransmitConfiguration`, `ReceiveConfiguration`, `Codec`, `Transport`) are public. The codecs, the RTP code and the jitter buffer are private
   to the crate. [rust/examples/use_it.rs](rust/examples/use_it.rs) makes the settings of a link.
 
 ## Test
@@ -260,6 +271,12 @@ On Debian or Ubuntu, these are the packages `gstreamer1.0-plugins-good`, `gstrea
 
 `GET /api/codec` → `gstreamer.missing` lists what is missing.
 
+## MIDI 2.0
+
+The MIDI (Musical Instrument Digital Interface) 2.0 profile is a draft: [midi/README.md](midi/README.md) and
+[midi/profile.json](midi/profile.json). `tools/midi2_profiles.py` writes these files. Do not edit them by hand.
+The profile publishes no parameters. Control the links with the API above.
+
 ## Install in the Tap and the XTM
 
 This repository is a submodule of the Tap at `modules/Codec-Link.WBSps.ca` and of the XTM at `Codec-Link.WBSps.ca`.
@@ -270,6 +287,12 @@ This repository is a submodule of the Tap at `modules/Codec-Link.WBSps.ca` and o
 - XTM: the view loads `Codec-Link.WBSps.ca/web/index.ts` when the folder is there (`import.meta.glob`). Without it,
   the XTM has no CODEC key.
 
+To deploy:
+
+1. In the Tap's folder, run `cargo build --release`. To run from source on Linux, run `bash linux/run.sh`.
+2. Install the Tap with the "Quick Start" steps in the Tap's README.
+3. Run `npm run build` in the XTM. The XTM maintainer publishes the site with `./deploy.sh`.
+
 ## Files
 
 | File | Its one job |
@@ -278,10 +301,12 @@ This repository is a submodule of the Tap at `modules/Codec-Link.WBSps.ca` and o
 | `rust/src/link.rs` | The engine: the send and receive cores, their threads, the flow |
 | `rust/src/rtp.rs` | The RTP header, the RFC 4571 framing to the child, the tracker (loss, jitter, repeats) |
 | `rust/src/opus.rs` | Opus in the Tap: the packets, the decode with FEC and PLC |
-| `rust/src/gst.rs` | The GStreamer child: the pipelines, the parts found |
+| `rust/src/gstreamer.rs` | The GStreamer child: the pipelines, the parts found |
 | `rust/src/net.rs` | UDP send and receive, the HTTP source and the HTTP stream reader |
 | `rust/src/fifo.rs` | The jitter buffer |
 | `rust/src/store.rs` | codec.json |
+| `rust/src/plugin.rs` | The plugin for the Tap host: the route, the devices, the signal path |
+| `rust/build.rs` | Writes the endpoint catalogue of the plugin |
 | `rust/src/loopback_tests.rs` | The issue's "done when", on this machine |
 | `rust/examples/use_it.rs` | The smallest program that uses the settings types |
 | `web/index.ts` | The face: ten M429 modules |
