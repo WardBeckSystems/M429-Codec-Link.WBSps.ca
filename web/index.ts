@@ -10,7 +10,7 @@
  * One M429 (top to bottom):
  * - NAME: yellow, the user's label (8 characters). Click it to type.
  * - SEND: INPUT (the flow it sends; click for the list), TO (the far end: HOST:PORT for RTP (Real-time Transport Protocol) or HTTP (HyperText Transfer Protocol), or
- *   HTTP://HOST:PORT/MOUNT for a streaming server; click to type), FORMAT (codec and kilobits per second; click for the list), the
+ *   HTTPS://HOST:PORT/MOUNT for an HTTPS (HyperText Transfer Protocol Secure) streaming server; click to type), FORMAT (codec and kilobits per second; click for the list), the
  *   lamp (green while it sends, red on an error) and the SEND key.
  * - RECEIVE: FROM (PORT, GROUP:PORT, or an HTTP stream URL (Uniform Resource Locator); click to type), FORMAT (the codec it expects; HTTP finds
  *   it by itself; its list also sets JITTER, the buffer in milliseconds, which the pointer shows), the lamp and the RECEIVE key; the bars (the pair it
@@ -56,21 +56,21 @@ const bars = (linkNumber: number): string =>
 export function toText(link: Link): string {
   const transmit = link.tx;
   if (!transmit.host) return '';
-  return transmit.transport === 'http' ? `HTTP://${transmit.host}:${transmit.port}${transmit.mount}` : `${transmit.host}:${transmit.port}`;
+  return transmit.transport === 'http' ? `${transmit.tls ? 'HTTPS' : 'HTTP'}://${transmit.host}:${transmit.port}${transmit.mount}` : `${transmit.host}:${transmit.port}`;
 }
 
 /**
- * Reads a TO text: HOST:PORT (RTP), or HTTP://[SOURCE:PASSWORD@]HOST[:PORT]/MOUNT (a streaming server source, port
- * 8000 by default). Gives the send fields, or null when it is neither.
+ * Reads a TO text: HOST:PORT (RTP), or HTTP[S]://[SOURCE:PASSWORD@]HOST[:PORT]/MOUNT (a streaming server source; the
+ * port by default is 8000 for HTTP and 443 for HTTPS, which uses TLS (Transport Layer Security)). Gives the send fields, or null when it is neither.
  *
  * Why: the keyboard types capitals; host names and mount points are kept in small letters (the API (Application Programming Interface) takes any).
  */
 export function parseTo(text: string): LinkChange['tx'] | null {
   const trimmed = text.trim();
-  const httpMatch = /^HTTP:\/\/(?:[^:@/\s]*:([^@/\s]*)@)?([^:/\s]+)(?::(\d{1,5}))?(\/\S*)?$/i.exec(trimmed);
+  const httpMatch = /^HTTP(S?):\/\/(?:[^:@/\s]*:([^@/\s]*)@)?([^:/\s]+)(?::(\d{1,5}))?(\/\S*)?$/i.exec(trimmed);
   if (httpMatch) {
-    const transmit: NonNullable<LinkChange['tx']> = { transport: 'http', host: httpMatch[2]!.toLowerCase(), port: +(httpMatch[3] ?? 8000), mount: (httpMatch[4] ?? '/live').toLowerCase() };
-    if (httpMatch[1] !== undefined) transmit.password = httpMatch[1];
+    const transmit: NonNullable<LinkChange['tx']> = { transport: 'http', tls: httpMatch[1] !== '', host: httpMatch[3]!.toLowerCase(), port: +(httpMatch[4] ?? (httpMatch[1] ? 443 : 8000)), mount: (httpMatch[5] ?? '/live').toLowerCase() };
+    if (httpMatch[2] !== undefined) transmit.password = httpMatch[2];
     return transmit.port! > 0 && transmit.port! < 65536 ? transmit : null;
   }
   const hostPortMatch = /^([^:/\s]+):(\d{1,5})$/.exec(trimmed);
@@ -128,7 +128,7 @@ function linkHtml(link: Link): string {
     </div>
     <div class="wbs-mod-grp${idle}" data-title="SEND">
       <span class="cdc-screen" data-cdc-src role="button" tabindex="0" title="${escapeHtml(transmit.src ? `${transmit.src}: click to pick the flow to send` : 'Pick the flow to send')}">${dotName(inName, COLUMNS, '', transmitStats.live ? 'green' : 'red')}</span>
-      <span class="cdc-screen" data-cdc-to role="button" tabindex="0" title="${escapeHtml(`TO ${to}: HOST:PORT (RTP) or HTTP://HOST:PORT/MOUNT (a streaming server); click to type`)}">${two(to, transmitStats.live ? 'green' : 'red')}</span>
+      <span class="cdc-screen" data-cdc-to role="button" tabindex="0" title="${escapeHtml(`TO ${to}: HOST:PORT (RTP) or HTTPS://HOST:PORT/MOUNT (a streaming server); click to type`)}">${two(to, transmitStats.live ? 'green' : 'red')}</span>
       <span class="cdc-screen" data-cdc-fmt role="button" tabindex="0" title="${escapeHtml(`${formatText} kb/s over ${transmit.transport.toUpperCase()}: click to pick`)}">${dotName(formatText, COLUMNS, '', 'red')}</span>
       <div class="cdc-row"><i class="cdc-lamp ${transmitLamp}" title="${escapeHtml(`${transmitTip}${transmitStats.live ? `, ${transmitStats.kbps_now} kb/s` : ''}`)}"></i>
         <button type="button" class="wbs-key${transmit.on ? ' active' : ''}" data-cdc-send aria-pressed="${transmit.on}" title="${escapeHtml(transmit.on ? 'Sending: press to stop' : 'Send the input to the far end')}">SEND</button></div>
@@ -206,9 +206,9 @@ export class CodecView {
     if (at('[data-cdc-receive]')) { codec.set({ link: linkNumber, rx: { on: !link.rx.on } }); return; }
     if (at('[data-cdc-name]')) { openDotKeyboard({ title: `M429 LINK ${linkNumber} NAME`, value: link.name, max: 8, done: (value) => codec.set({ link: linkNumber, name: value }) }); return; }
     if (at('[data-cdc-to]')) {
-      openDotKeyboard({ title: `LINK ${linkNumber} TO: HOST:PORT OR HTTP://HOST:PORT/MOUNT`, value: toText(link).toUpperCase(), max: 64, done: (typed) => {
+      openDotKeyboard({ title: `LINK ${linkNumber} TO: HOST:PORT OR HTTPS://HOST:PORT/MOUNT`, value: toText(link).toUpperCase(), max: 64, done: (typed) => {
         const transmit = parseTo(typed);
-        if (transmit) codec.set({ link: linkNumber, tx: transmit }); else { codec.refused[linkNumber] = `TO: ${typed} is not HOST:PORT or HTTP://HOST:PORT/MOUNT`; this.render(); }
+        if (transmit) codec.set({ link: linkNumber, tx: transmit }); else { codec.refused[linkNumber] = `TO: ${typed} is not HOST:PORT or HTTPS://HOST:PORT/MOUNT`; this.render(); }
       } });
       return;
     }
@@ -273,7 +273,7 @@ export class CodecView {
     if (dataset.cdcReceive !== undefined) return post('RECEIVE', String(link.rx.on), 'true | false', { rx: { on: !link.rx.on } }, 'rx.on');
     if (dataset.cdcName !== undefined) return post('NAME', link.name, 'up to 8 characters', { name: link.name }, 'name');
     if (dataset.cdcSrc !== undefined) return post('INPUT', link.tx.src || 'nothing', 'a 48 kHz flow id', { tx: { src: link.tx.src || '<flow id>' } }, 'tx.src');
-    if (dataset.cdcTo !== undefined) return post('TO', toText(link) || 'nothing', 'rtp: host, port · http: host, port, mount, password', { tx: { transport: link.tx.transport, host: link.tx.host || '<far end>', port: link.tx.port } }, 'tx.host');
+    if (dataset.cdcTo !== undefined) return post('TO', toText(link) || 'nothing', 'rtp: host, port · http: host, port, mount, password, tls', { tx: { transport: link.tx.transport, host: link.tx.host || '<far end>', port: link.tx.port } }, 'tx.host');
     if (dataset.cdcFmt !== undefined) return post('FORMAT', `${link.tx.codec} ${link.tx.kbps}`, `opus | mp3 | aac | ac3; ${codec.state.kbps.join(', ')} kb/s; dialnorm 1 … 31, fixed | preset A … D | agile`, { tx: { codec: link.tx.codec, kbps: link.tx.kbps, dialnorm: link.tx.dialnorm, dialmode: link.tx.dialmode, preset: link.tx.preset ?? null } }, 'tx.codec');
     if (dataset.cdcFrom !== undefined) return post('FROM', fromText(link), 'rtp: port 1024 … 65535, group · http: url', { rx: { transport: link.rx.transport, port: link.rx.port } }, 'rx.port');
     if (dataset.cdcRxfmt !== undefined) return post('RECEIVE FORMAT, JITTER', `${link.rx.codec}, ${link.rx.jitter_ms} ms`, 'opus | mp3 | aac | ac3; 20 … 2000 ms', { rx: { codec: link.rx.codec, jitter_ms: link.rx.jitter_ms } }, 'rx.codec');

@@ -10,7 +10,10 @@ publish.workspace = true
 # Opus by libopus (built from its source by the crate, no system library), FEC and PLC: the same codec as WEB RTC.
 opus-codec = "0.2"
 serde_json.workspace = true
-ureq.workspace = true
+ureq = { workspace = true, features = ["tls"] }
+# TLS (Transport Layer Security) for the HTTPS source, with the versions that ureq already brings.
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+webpki-roots = "0.26"
 wbs-log.workspace = true
 wbs-mxl.workspace = true
 wbs-net.workspace = true
@@ -20,6 +23,10 @@ wbs-rackio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+# A certificate for the HTTPS source test.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
 [build-dependencies]
 wbs-plugin-build.workspace = true

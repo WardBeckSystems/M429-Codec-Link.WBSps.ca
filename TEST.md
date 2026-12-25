@@ -25,6 +25,8 @@ Unit tests:
 - The dialnorm modes (FIXED, PRESET, AGILE) and the signal path of a receive flow.
 - The pipelines, base64, the source request, an HTTP source streaming to a server on this machine, the field
   checks, and a status that never gives the password.
+- An HTTPS source on this machine: an unknown certificate is refused, a trusted one gets the stream.
+- A password never goes over plain HTTP to a public address, and `codec.json` has mode 0600.
 
 The loopback tests (the issue's "done when"):
 - Each codec sends at 128 kb/s, in real time, a log sweep from 100 Hz to 10 kHz with a burst at 1.5 s. It goes over

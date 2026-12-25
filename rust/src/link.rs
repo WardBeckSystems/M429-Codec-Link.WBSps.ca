@@ -120,6 +120,8 @@ pub struct TransmitConfiguration {
     pub kbps: u32,
     /// RTP: the far codec (a name or an address; a multicast group sends to the group). HTTP: the streaming server.
     pub host: String,
+    /// HTTP: true sends the source over TLS (Transport Layer Security), as HTTPS (HyperText Transfer Protocol Secure). Why: the password goes with the request.
+    pub tls: bool,
     /// The port of the far end.
     pub port: u16,
     /// HTTP: the mount point ("/live.mp3").
@@ -207,7 +209,7 @@ impl LinkConfiguration {
         let port = 5200 + 2 * (link_number as u16 - 1);
         LinkConfiguration {
             name: String::new(),
-            transmit: TransmitConfiguration { on: false, source: String::new(), codec: Codec::Opus, transport: Transport::Rtp, kbps: 128, host: String::new(), port, mount: "/live".into(), password: String::new(), ttl: 16, dialnorm: DIALNORM_DEFAULT, agile: false, presets: PRESETS_DEFAULT, preset: None },
+            transmit: TransmitConfiguration { on: false, source: String::new(), codec: Codec::Opus, transport: Transport::Rtp, kbps: 128, host: String::new(), tls: false, port, mount: "/live".into(), password: String::new(), ttl: 16, dialnorm: DIALNORM_DEFAULT, agile: false, presets: PRESETS_DEFAULT, preset: None },
             receive: ReceiveConfiguration { on: false, codec: Codec::Opus, transport: Transport::Rtp, port, group: String::new(), url: String::new(), jitter_milliseconds: 60 },
         }
     }
@@ -453,7 +455,11 @@ fn transmit_loop(link_number: usize, configuration: TransmitConfiguration, stats
         let ssrc = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since_epoch| since_epoch.subsec_nanos())) ^ (link_number as u32) << 24;
         let sink = match configuration.transport {
             Transport::Rtp => Sink::udp(&configuration.host, configuration.port, configuration.ttl),
-            Transport::Http => Sink::http(&configuration.host, configuration.port, &configuration.mount, &configuration.password, configuration.codec.mime(), &label),
+            Transport::Http => configuration
+                .tls
+                .then(net::public_roots)
+                .transpose()
+                .and_then(|security| Sink::http(&configuration.host, configuration.port, &configuration.mount, &configuration.password, configuration.codec.mime(), &label, security)),
         };
         let (mut sink, mut core) = match sink.and_then(|sink| TransmitCore::new(configuration.codec, configuration.transport, configuration.kbps, dialnorm, ssrc, &label).map(|core| (sink, core))) {
             Ok(opened) => opened,

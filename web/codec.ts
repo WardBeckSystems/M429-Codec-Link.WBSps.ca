@@ -25,7 +25,7 @@ export interface SideStats {
 }
 /** The send side of a link. Why: the SEND half of an M429 module is drawn from it. */
 export interface LinkTransmit {
-  on: boolean; src: string; codec: CodecName; transport: TransportName; kbps: number; host: string; port: number;
+  on: boolean; src: string; codec: CodecName; transport: TransportName; kbps: number; host: string; tls?: boolean; port: number;
   mount: string; has_password: boolean; ttl: number;
   /** AC-3: dialnorm 1–31 (ATSC (Advanced Television Systems Committee) A/52 5.4.2.8), 24 by default (A/85 section 6) */
   dialnorm: number;

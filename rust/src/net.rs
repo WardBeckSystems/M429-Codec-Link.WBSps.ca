@@ -5,6 +5,8 @@
 //!
 //! Why a separate file: the sockets are one job, apart from the codecs (opus.rs, gst.rs) and the link (link.rs).
 
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,43 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     encoded
 }
 
+/// A connection to a streaming server. Why: an HTTP source runs over TCP (Transmission Control Protocol) as it is, or
+/// inside TLS (Transport Layer Security).
+pub(crate) trait Connection: Read + Write + Send {}
+impl<Stream: Read + Write + Send> Connection for Stream {}
+
+/// Gives the TLS settings that trust the public certificate authorities (the Mozilla list). Why: an HTTPS (HyperText Transfer Protocol Secure) source must
+/// know the server before it sends the password.
+pub(crate) fn public_roots() -> Result<Arc<ClientConfig>, String> {
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    Ok(Arc::new(client_builder()?.with_root_certificates(roots).with_no_client_auth()))
+}
+
+/// Starts the TLS settings with the ring provider. Why: the Tap has more than one provider, so one must be named.
+fn client_builder() -> Result<rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier>, String> {
+    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().map_err(|error| format!("TLS: {error}"))
+}
+
+/// Tells if `address` is this computer or a private network. Why: only there may a password go without TLS.
+pub(crate) fn is_private(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_loopback() || address.is_private() || address.is_link_local(),
+        // fc00::/7 is the unique local range, fe80::/10 the link local range.
+        IpAddr::V6(address) => address.is_loopback() || address.segments()[0] & 0xfe00 == 0xfc00 || address.segments()[0] & 0xffc0 == 0xfe80,
+    }
+}
+
+/// Refuses to send a password without TLS to an address on the public internet.
+///
+/// Why: Basic authorization is only base64; anyone on the path reads it.
+fn refuse_clear_password(address: IpAddr) -> Result<(), String> {
+    if is_private(address) {
+        Ok(())
+    } else {
+        Err(format!("{address}: plain HTTP would send the password in the clear over the internet: use HTTPS"))
+    }
+}
+
 /// Gives the request that opens an HTTP source on a streaming server: PUT of `mount`, its type, and the login.
 ///
 /// Why: the streaming servers take a source as an HTTP PUT with Basic authorization (user "source") and then the
@@ -39,7 +78,7 @@ pub(crate) fn source_request(host: &str, mount: &str, password: &str, mime: &str
 /// Where a sending link sends. Why: link.rs writes each packet (RTP) or chunk (HTTP) to it.
 pub(crate) enum Sink {
     Udp(UdpSocket, SocketAddr),
-    Http(TcpStream),
+    Http(Box<dyn Connection>),
 }
 
 /// Gives the address of `host:port` (a name is looked up once). Why: the far end is often a name on the internet.
@@ -61,20 +100,34 @@ impl Sink {
         Ok(Sink::Udp(socket, to))
     }
 
-    /// Opens the HTTP source: connects, sends the PUT, and waits for 100 or 200. Why: see `source_request`.
-    pub(crate) fn http(host: &str, port: u16, mount: &str, password: &str, mime: &str, name: &str) -> Result<Sink, String> {
+    /// Opens the HTTP source: connects (inside TLS when `security` is given), sends the PUT, and waits for 100 or
+    /// 200. Why: see `source_request`. Without TLS, a password goes only to this computer or a private network.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn http(host: &str, port: u16, mount: &str, password: &str, mime: &str, name: &str, security: Option<Arc<ClientConfig>>) -> Result<Sink, String> {
         let to = resolve(host, port)?;
-        let mut stream = TcpStream::connect_timeout(&to, Duration::from_secs(5)).map_err(|error| format!("{host}:{port}: {error}"))?;
-        stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
-        stream.write_all(source_request(host, mount, password, mime, name).as_bytes()).map_err(|error| error.to_string())?;
+        if security.is_none() && !password.is_empty() {
+            refuse_clear_password(to.ip())?;
+        }
+        let socket = TcpStream::connect_timeout(&to, Duration::from_secs(5)).map_err(|error| format!("{host}:{port}: {error}"))?;
+        socket.set_write_timeout(Some(Duration::from_secs(2))).ok();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        socket.set_nodelay(true).ok();
+        let mut stream: Box<dyn Connection> = match security {
+            Some(settings) => {
+                let server = ServerName::try_from(host.to_string()).map_err(|error| format!("{host}: {error}"))?;
+                let session = ClientConnection::new(settings, server).map_err(|error| format!("TLS: {error}"))?;
+                Box::new(StreamOwned::new(session, socket))
+            }
+            None => Box::new(socket),
+        };
+        // Why: with TLS, the first write does the handshake, so no request leaves before the certificate is checked.
+        stream.write_all(source_request(host, mount, password, mime, name).as_bytes()).and_then(|()| stream.flush()).map_err(|error| format!("{host}:{port}: {error}"))?;
         let mut head = [0u8; 512];
         let byte_count = stream.read(&mut head).map_err(|error| format!("the server did not answer: {error}"))?;
         let line = String::from_utf8_lossy(&head[..byte_count]).lines().next().unwrap_or("").to_string();
         if !(line.contains(" 100") || line.contains(" 200")) {
             return Err(format!("the server: {line}"));
         }
-        stream.set_nodelay(true).ok();
         Ok(Sink::Http(stream))
     }
 
@@ -82,7 +135,7 @@ impl Sink {
     pub(crate) fn send(&mut self, packet: &[u8]) -> Result<(), String> {
         match self {
             Sink::Udp(socket, to) => socket.send_to(packet, *to).map(|_| ()).map_err(|error| error.to_string()),
-            Sink::Http(stream) => stream.write_all(packet).map_err(|error| error.to_string()),
+            Sink::Http(stream) => stream.write_all(packet).and_then(|()| stream.flush()).map_err(|error| error.to_string()),
         }
     }
 }
@@ -108,11 +161,27 @@ pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: Sender<(Vec<u8
     Ok(())
 }
 
+/// Tells if `url` is plain HTTP with a user or password in it. Why: the reader sends them as Basic authorization.
+fn has_clear_login(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, rest)| scheme.eq_ignore_ascii_case("http") && rest.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@')))
+}
+
+/// Looks up `host_and_port` and gives only private addresses, or the reason for the refusal. Why: a plain HTTP URL with
+/// a login must not send it over the internet (see `refuse_clear_password`).
+fn private_addresses(host_and_port: &str) -> std::io::Result<Vec<SocketAddr>> {
+    let addresses: Vec<SocketAddr> = host_and_port.to_socket_addrs()?.collect();
+    for address in &addresses {
+        refuse_clear_password(address.ip()).map_err(|reason| std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason))?;
+    }
+    Ok(addresses)
+}
+
 /// Reads the HTTP stream at `url` until `stop`, in chunks to `out`; a broken stream opens again after 2 s, and each
 /// error goes to `last_error`. Why: a station's stream or a far codec's HTTP output is one endless GET.
 pub(crate) fn http_source(url: String, out: Sender<(Vec<u8>, Instant)>, stop: Arc<AtomicBool>, last_error: Arc<std::sync::Mutex<String>>) {
     wbs_common::spawn_named("codec-http-rx", move || {
-        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout_read(Duration::from_secs(5)).build();
+        let builder = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout_read(Duration::from_secs(5));
+        let agent = if has_clear_login(&url) { builder.resolver(private_addresses).build() } else { builder.build() };
         while !stop.load(Ordering::Relaxed) {
             match agent.get(&url).call() {
                 Ok(response) => {
@@ -175,12 +244,71 @@ mod tests {
             connection.read_to_end(&mut body).unwrap();
             (String::from_utf8_lossy(&request[..byte_count]).to_string(), body)
         });
-        let mut sink = Sink::http("127.0.0.1", port, "/m", "pw", "audio/mpeg", "L1").unwrap();
+        let mut sink = Sink::http("127.0.0.1", port, "/m", "pw", "audio/mpeg", "L1", None).unwrap();
         sink.send(b"frame1").unwrap();
         sink.send(b"frame2").unwrap();
         drop(sink);
         let (request, body) = got.join().unwrap();
         assert!(request.starts_with("PUT /m "));
         assert_eq!(body, b"frame1frame2");
+    }
+
+    #[test]
+    fn a_password_never_goes_in_the_clear_to_the_internet() {
+        // 192.0.2.1 is a documentation address (RFC 5737): it counts as public, and nothing is sent to it.
+        let refused = Sink::http("192.0.2.1", 8000, "/m", "pw", "audio/mpeg", "L1", None).err().unwrap();
+        assert!(refused.contains("use HTTPS"), "{refused}");
+        for address in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.9", "169.254.3.4", "::1", "fd00::1", "fe80::1"] {
+            assert!(is_private(address.parse().unwrap()), "{address}");
+        }
+        for address in ["8.8.8.8", "192.0.2.1", "172.32.0.1", "2001:db8::1"] {
+            assert!(!is_private(address.parse().unwrap()), "{address}");
+        }
+        assert!(has_clear_login("http://user:word@radio.example/live") && has_clear_login("HTTP://user@radio.example"));
+        assert!(!has_clear_login("https://user:word@radio.example/live") && !has_clear_login("http://radio.example/a@b"));
+        assert!(private_addresses("192.0.2.1:80").is_err() && private_addresses("127.0.0.1:80").is_ok());
+    }
+
+    #[test]
+    fn an_https_source_checks_the_certificate_and_encrypts() {
+        let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let certificate = certified.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+        let server = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate.clone()], key)
+                .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // The first connection fails in the handshake; the second is served and gives what it got.
+        let got = std::thread::spawn(move || {
+            let mut received = Vec::new();
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                let mut stream = StreamOwned::new(rustls::ServerConnection::new(server.clone()).unwrap(), socket);
+                let mut request = vec![0u8; 1024];
+                let Ok(byte_count) = stream.read(&mut request) else { continue };
+                received.extend_from_slice(&request[..byte_count]);
+                stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n").unwrap();
+                stream.flush().unwrap();
+                // The end of the source has no TLS closing message, so the read ends with an error after the data.
+                let _ = stream.read_to_end(&mut received);
+            }
+            String::from_utf8_lossy(&received).to_string()
+        });
+        // The public certificate authorities did not sign this certificate: no request may leave.
+        assert!(Sink::http("127.0.0.1", port, "/m", "pw", "audio/mpeg", "L1", Some(public_roots().unwrap())).is_err());
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let trusted = Arc::new(client_builder().unwrap().with_root_certificates(roots).with_no_client_auth());
+        let mut sink = Sink::http("127.0.0.1", port, "/m", "pw", "audio/mpeg", "L1", Some(trusted)).unwrap();
+        sink.send(b"frame1").unwrap();
+        drop(sink);
+        let received = got.join().unwrap();
+        assert!(received.starts_with("PUT /m ") && received.ends_with("frame1"), "{received}");
     }
 }

@@ -166,6 +166,7 @@ pub(crate) fn apply(current: &LinkConfiguration, body: &Map<String, Value>) -> R
             if value.chars().any(|character| !(character.is_ascii_alphanumeric() || ".-:".contains(character))) { return Err("tx.host: a name or an address".into()); }
             transmit.host = value;
         }
+        if let Some(value) = flag(transmit_body, "tls")? { transmit.tls = value; }
         if let Some(value) = number(transmit_body, "port", 1, 65535)? { transmit.port = value as u16; }
         if let Some(value) = text(transmit_body, "mount", 64)? {
             if !value.starts_with('/') || value.contains(char::is_whitespace) { return Err("tx.mount: starts with /".into()); }
@@ -337,6 +338,16 @@ mod tests {
         assert_eq!(agile_next(24, Some(-30.0), 100), None, "not settled yet");
         assert_eq!(agile_next(24, None, 400), None);
         assert_eq!(agile_next(24, Some(-45.0), 400), Some(31));
+    }
+
+    #[test]
+    fn tls_is_set_and_saved() {
+        let first = LinkConfiguration::default_for(1);
+        assert!(!first.transmit.tls);
+        let secured = apply(&first, &object_of(r#"{"tx": {"transport": "http", "tls": true}}"#)).unwrap();
+        assert!(secured.transmit.tls);
+        assert_eq!(apply(&first, store::to_json(&secured).as_object().unwrap()).unwrap().transmit, secured.transmit);
+        assert!(apply(&first, &object_of(r#"{"tx": {"tls": "yes"}}"#)).is_err());
     }
 
     #[test]

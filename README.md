@@ -60,7 +60,13 @@ The steps are in [module.json](module.json). At the far end, the port at FROM is
 use the same codec. Start with OPUS: it needs no GStreamer. To receive only, do the RECEIVE steps alone. The received
 sound is in the flow `wbs-codec-rx-<n>`, for the router. If the sound stops or SLIP counts up, pick more JITTER.
 
-RTP and the HTTP send side have no encryption: the audio, and the password of an HTTP source, go in the clear.
+RTP and plain HTTP have no encryption: the audio goes in the clear. A streaming server source can use HTTPS (TLS,
+Transport Layer Security): set TO to `HTTPS://…` (or `tx.tls`). The server needs a certificate from a public authority;
+a self-signed certificate is refused. Over plain HTTP, a password goes only to this computer or a private network
+address. For an address on the internet the link does not connect and says to use HTTPS. The same holds for a stream
+URL to receive that has a user and password in it.
+
+`codec.json` holds the source passwords. On Linux and macOS only its owner can read it (mode 0600).
 
 ## Controls
 
@@ -68,7 +74,7 @@ RTP and the HTTP send side have no encryption: the audio, and the password of an
 |---|---|
 | NAME (yellow) | The user's label, 8 characters. Click it to type. |
 | SEND: INPUT | The flow that it sends; green while it sends. Click it for the list. |
-| SEND: TO | The far end: `HOST:PORT` for RTP, or `HTTP://[SOURCE:PASSWORD@]HOST[:PORT]/MOUNT` for a streaming server (port 8000 by default). Click it to type. Host names and mount points are kept in small letters; set a password with capitals and small letters through the API. |
+| SEND: TO | The far end: `HOST:PORT` for RTP, or `HTTP[S]://[SOURCE:PASSWORD@]HOST[:PORT]/MOUNT` for a streaming server (port 8000 by default, 443 for HTTPS). Click it to type. Host names and mount points are kept in small letters; set a password with capitals and small letters through the API. |
 | SEND: FORMAT | Codec and kb/s (OPUS 32 … 256, MP3 / AAC / AC3 64 … 320). AC3 adds its DIALNORM, 1 … 31 (24 by default), shown as `DN24`. Click it for the list. |
 | Lamp, SEND | The lamp is green while it sends and red on an error (the pointer gives it). |
 | The bars | What it sends, and below them what it receives (the micro POD-22 bars). |
@@ -111,10 +117,10 @@ The Tap answers on `http://localhost:8467`. The answers below are from a Tap wit
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /api/codec` | | `{model, links: [{n, name, tx: {on, src, codec, transport, kbps, host, port, mount, has_password, ttl, dialnorm, dialmode, presets, preset, stats}, rx: {on, codec, transport, port, group, url, jitter_ms, flow, stats}}], kbps, gstreamer: {launch, missing}}`. `stats`: `{running, live, error, packets, kbps_now, lost, late, loss, net_jitter_ms, buffer_ms, slips, concealed, dbfs, dialnorm_now}`. The password is never given. |
+| `GET /api/codec` | | `{model, links: [{n, name, tx: {on, src, codec, transport, kbps, host, tls, port, mount, has_password, ttl, dialnorm, dialmode, presets, preset, stats}, rx: {on, codec, transport, port, group, url, jitter_ms, flow, stats}}], kbps, gstreamer: {launch, missing}}`. `stats`: `{running, live, error, packets, kbps_now, lost, late, loss, net_jitter_ms, buffer_ms, slips, concealed, dbfs, dialnorm_now}`. The password is never given. |
 | `POST /api/codec` | `{"link": n, "name"?, "tx"?: {…}, "rx"?: {…}}`, any of the fields above (`tx.password` too) | The new GET answer. A side whose settings changed starts again. A bad field gives 400 `{"error"}` and changes nothing. Saved in `codec.json` beside the Tap log. |
 
-Send fields: `on`, `src`, `codec`, `transport`, `kbps`, `host`, `port`, `mount`, `password`, `ttl` (1 … 255),
+Send fields: `on`, `src`, `codec`, `transport`, `kbps`, `host`, `tls` (HTTPS source), `port`, `mount`, `password`, `ttl` (1 … 255),
 `dialnorm`, `dialmode` (`fixed`, `preset`, `agile`), `presets` (four values), `preset` (`A` … `D`).
 Receive fields: `on`, `codec`, `transport`, `port` (1024 … 65535), `group`, `url`, `jitter_ms` (20 … 2000).
 `name` has a maximum of 8 characters. `link` is 1 … 10.
@@ -159,7 +165,7 @@ Crate [`wbs-codec`](https://github.com/WardBeckSystems/M429-Codec-Link.WBSps.ca/
 | `const fresh` | [web/codec.ts](web/codec.ts) | Gives the bucket before the first reply, and when the Tap does not answer: every link at its default. |
 | `const codec` | [web/codec.ts](web/codec.ts) | The one CODEC state of the XTM. |
 | `toText(link)` | [web/index.ts](web/index.ts) | Gives the TO text of the send side, as the keyboard edits it. |
-| `parseTo(text)` | [web/index.ts](web/index.ts) | Reads a TO text: HOST:PORT (RTP), or HTTP://[SOURCE:PASSWORD@]HOST[:PORT]/MOUNT (a streaming server source, port 8000 by default). |
+| `parseTo(text)` | [web/index.ts](web/index.ts) | Reads a TO text: HOST:PORT (RTP), or HTTP[S]://[SOURCE:PASSWORD@]HOST[:PORT]/MOUNT (a streaming server source, port 8000 by default, 443 for HTTPS). |
 | `fromText(link)` | [web/index.ts](web/index.ts) | Gives the FROM text of the receive side. |
 | `parseFrom(text)` | [web/index.ts](web/index.ts) | Reads a FROM text: PORT, GROUP:PORT, or an HTTP(S) URL. |
 | `class CodecView` | [web/index.ts](web/index.ts) | The view of the CODEC bucket: it draws the modules, moves the meters and handles the clicks. |
