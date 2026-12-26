@@ -140,11 +140,26 @@ impl Sink {
     }
 }
 
+/// Gives the address that the receiver binds: 127.0.0.1 in the profile Local only, else every interface.
+/// Why: Local only hears no other computer (Ward-Beck-Audio-Tap#115).
+fn receive_address(loopback_only: bool) -> Ipv4Addr {
+    if loopback_only {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    }
+}
+
 /// Receives RTP on `port` (and joins `group` when it is a multicast address) until `stop`; each packet goes to
 /// `out` with its arrival time. Why: link.rs reads them on its own thread, and the socket never blocks the stop.
 pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: Sender<(Vec<u8>, Instant)>, stop: Arc<AtomicBool>) -> Result<(), String> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).map_err(|error| format!("UDP port {port}: {error}"))?;
+    let bind = receive_address(wbs_common::profile::gates().loopback_only);
+    let socket = UdpSocket::bind((bind, port)).map_err(|error| format!("UDP port {port}: {error}"))?;
     if let Some(group_address) = group {
+        // the gate of each multicast join of the Tap: Local only joins nothing
+        if let Some(refusal) = wbs_net::refused() {
+            return Err(format!("join {group_address}: {refusal}"));
+        }
         socket.join_multicast_v4(&group_address, &wbs_net::host_v4()).map_err(|error| format!("join {group_address}: {error}"))?;
     }
     socket.set_read_timeout(Some(Duration::from_millis(100))).ok();
@@ -214,6 +229,12 @@ pub(crate) fn http_source(url: String, out: Sender<(Vec<u8>, Instant)>, stop: Ar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_only_receives_on_this_computer_only() {
+        assert_eq!(receive_address(true), Ipv4Addr::LOCALHOST);
+        assert_eq!(receive_address(false), Ipv4Addr::UNSPECIFIED);
+    }
 
     #[test]
     fn base64_of_rfc4648() {
