@@ -30,10 +30,8 @@ import { racks } from '../../src/audio/engine/racks';
 import { Pod22Rack8 } from '../../src/meters/pod22';
 import { codec, type Link, type LinkChange, type CodecName } from './codec';
 import './codec.css';
+import { escapeMarkup } from '../../src/core/escape-markup';
 
-/** Escapes text for HTML (HyperText Markup Language). Why: addresses and flow names go into innerHTML. */
-const escapeHtml = (value: unknown): string =>
-  String(value ?? '').replace(/[&<>"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[character]!));
 /** The width of each dot-matrix screen, in characters. Why: all screens on the module have the same width. */
 const COLUMNS = 8;
 /** The model number top right. Why: the user's number for the Codec Link Module (2026-12-13). */
@@ -103,7 +101,7 @@ function lamp(on: boolean, live: boolean, error: string, what: string): [string,
 const needsGstreamer = (codecName: CodecName, transport: string): boolean => codecName !== 'opus' || transport === 'http';
 
 /**
- * Gives the HTML of one M429 module.
+ * Gives the HTML (HyperText Markup Language) of one M429 module.
  *
  * Why: the face draws the rack again from the state at each change. Without a Tap, the module is idle (NO TAP).
  */
@@ -124,23 +122,23 @@ function linkHtml(link: Link): string {
   return `<section class="wbs-mod ir-mod cdc-mod" data-cdc="${link.n}" aria-label="M429 Codec Link ${link.n}">
     <div class="wbs-mod-top"><span>WBS</span><i class="wbs-screw"></i><span>${MODEL}</span></div>
     <div class="wbs-mod-grp${idle}" data-title="NAME">
-      <span class="cdc-screen" data-cdc-name role="button" tabindex="0" title="${escapeHtml(`${link.name || 'no label'}: click to type a label`)}">${dotName(link.name || ' ', COLUMNS, '', 'yellow')}</span>
+      <span class="cdc-screen" data-cdc-name role="button" tabindex="0" title="${escapeMarkup(`${link.name || 'no label'}: click to type a label`)}">${dotName(link.name || ' ', COLUMNS, '', 'yellow')}</span>
     </div>
     <div class="wbs-mod-grp${idle}" data-title="SEND">
-      <span class="cdc-screen" data-cdc-src role="button" tabindex="0" title="${escapeHtml(transmit.src ? `${transmit.src}: click to pick the flow to send` : 'Pick the flow to send')}">${dotName(inName, COLUMNS, '', transmitStats.live ? 'green' : 'red')}</span>
-      <span class="cdc-screen" data-cdc-to role="button" tabindex="0" title="${escapeHtml(`TO ${to}: HOST:PORT (RTP) or HTTPS://HOST:PORT/MOUNT (a streaming server); click to type`)}">${two(to, transmitStats.live ? 'green' : 'red')}</span>
-      <span class="cdc-screen" data-cdc-fmt role="button" tabindex="0" title="${escapeHtml(`${formatText} kb/s over ${transmit.transport.toUpperCase()}: click to pick`)}">${dotName(formatText, COLUMNS, '', 'red')}</span>
-      <div class="cdc-row"><i class="cdc-lamp ${transmitLamp}" title="${escapeHtml(`${transmitTip}${transmitStats.live ? `, ${transmitStats.kbps_now} kb/s` : ''}`)}"></i>
-        <button type="button" class="wbs-key${transmit.on ? ' active' : ''}" data-cdc-send aria-pressed="${transmit.on}" title="${escapeHtml(transmit.on ? 'Sending: press to stop' : 'Send the input to the far end')}">SEND</button></div>
+      <span class="cdc-screen" data-cdc-src role="button" tabindex="0" title="${escapeMarkup(transmit.src ? `${transmit.src}: click to pick the flow to send` : 'Pick the flow to send')}">${dotName(inName, COLUMNS, '', transmitStats.live ? 'green' : 'red')}</span>
+      <span class="cdc-screen" data-cdc-to role="button" tabindex="0" title="${escapeMarkup(`TO ${to}: HOST:PORT (RTP) or HTTPS://HOST:PORT/MOUNT (a streaming server); click to type`)}">${two(to, transmitStats.live ? 'green' : 'red')}</span>
+      <span class="cdc-screen" data-cdc-fmt role="button" tabindex="0" title="${escapeMarkup(`${formatText} kb/s over ${transmit.transport.toUpperCase()}: click to pick`)}">${dotName(formatText, COLUMNS, '', 'red')}</span>
+      <div class="cdc-row"><i class="cdc-lamp ${transmitLamp}" title="${escapeMarkup(`${transmitTip}${transmitStats.live ? `, ${transmitStats.kbps_now} kb/s` : ''}`)}"></i>
+        <button type="button" class="wbs-key${transmit.on ? ' active' : ''}" data-cdc-send aria-pressed="${transmit.on}" title="${escapeMarkup(transmit.on ? 'Sending: press to stop' : 'Send the input to the far end')}">SEND</button></div>
     </div>
     <div class="wbs-mod-grp${idle}" data-title="RECEIVE">
-      <span class="cdc-screen" data-cdc-from role="button" tabindex="0" title="${escapeHtml(`FROM ${fromText(link)}: PORT, GROUP:PORT, or an HTTP stream URL; click to type`)}">${two(fromText(link), receiveStats.live ? 'green' : 'red')}</span>
-      <span class="cdc-screen" data-cdc-rxfmt role="button" tabindex="0" title="${escapeHtml(`${receive.transport === 'http' ? 'HTTP: the codec is found by itself' : `${receiveFormat}: the codec it expects`}; JITTER ${receive.jitter_ms} ms (the buffer against the network's jitter, above one frame: more is safer and later). Click to pick either`)}">${dotName(receiveFormat, COLUMNS, '', 'red')}</span>
-      <div class="cdc-row"><i class="cdc-lamp ${receiveLamp}" title="${escapeHtml(receiveTip)}"></i>
-        <button type="button" class="wbs-key${receive.on ? ' active' : ''}" data-cdc-receive aria-pressed="${receive.on}" title="${escapeHtml(receive.on ? 'Receiving: press to stop' : 'Receive from the far end')}">RECEIVE</button></div>
+      <span class="cdc-screen" data-cdc-from role="button" tabindex="0" title="${escapeMarkup(`FROM ${fromText(link)}: PORT, GROUP:PORT, or an HTTP stream URL; click to type`)}">${two(fromText(link), receiveStats.live ? 'green' : 'red')}</span>
+      <span class="cdc-screen" data-cdc-rxfmt role="button" tabindex="0" title="${escapeMarkup(`${receive.transport === 'http' ? 'HTTP: the codec is found by itself' : `${receiveFormat}: the codec it expects`}; JITTER ${receive.jitter_ms} ms (the buffer against the network's jitter, above one frame: more is safer and later). Click to pick either`)}">${dotName(receiveFormat, COLUMNS, '', 'red')}</span>
+      <div class="cdc-row"><i class="cdc-lamp ${receiveLamp}" title="${escapeMarkup(receiveTip)}"></i>
+        <button type="button" class="wbs-key${receive.on ? ' active' : ''}" data-cdc-receive aria-pressed="${receive.on}" title="${escapeMarkup(receive.on ? 'Receiving: press to stop' : 'Receive from the far end')}">RECEIVE</button></div>
     </div>
     <div class="wbs-mod-grp cdc-meter${idle}">${bars(link.n)}</div>
-    <div class="wbs-mod-grp${idle}" data-title="OUT" title="${escapeHtml(receiveTitle)}">${dotName(`LINK ${link.n}`, COLUMNS, '', receiveStats.live ? 'green' : 'red')}${extra.map((extraText) => `<span class="cdc-extra">${dotName(extraText, COLUMNS, '', 'red')}</span>`).join('')}</div>
+    <div class="wbs-mod-grp${idle}" data-title="OUT" title="${escapeMarkup(receiveTitle)}">${dotName(`LINK ${link.n}`, COLUMNS, '', receiveStats.live ? 'green' : 'red')}${extra.map((extraText) => `<span class="cdc-extra">${dotName(extraText, COLUMNS, '', 'red')}</span>`).join('')}</div>
     ${gstreamerMissing ? '<div class="wbs-mod-grp cdc-alarm"></div>' : ''}
     <div class="wbs-mod-does">CODEC LINK</div>
   </section>`;

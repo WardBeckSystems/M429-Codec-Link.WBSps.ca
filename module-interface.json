@@ -4,12 +4,13 @@
   "path": "Codec-Link.WBSps.ca",
   "shell": {
     "repository": "https://github.com/WardBeckSystems/XTM.WBSps.ca.git",
-    "commit": "a9f051b65b3c317d087279e534c4ec13c90a34f0"
+    "commit": "db1b52c5c038396cba1c11b8185f8997b133ad0b"
   },
   "takes": {
     "shell": [
       "src/app/api-hover",
       "src/audio/engine/racks",
+      "src/core/escape-markup",
       "src/core/tap-base",
       "src/meters/pod22",
       "src/modules/visible-loop",
