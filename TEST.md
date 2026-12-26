@@ -75,3 +75,11 @@ Last automated run, 2026-12-13, on a loaded machine (load average over 40), at 1
 The HTTP MP3 stream decoded 2 s of the sweep. All 24 tests pass.
 
 Last test by hand: not done yet.
+
+## Test this repository alone
+
+A clone of this repository is enough: the shared crates come from git. On Linux, first install `libasound2-dev libudev-dev pkg-config`.
+
+```sh
+cargo test --locked --manifest-path rust/Cargo.toml
+```
