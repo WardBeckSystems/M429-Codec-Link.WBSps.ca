@@ -349,6 +349,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_field_is_stored() {
+        let body = object_of(
+            r#"{"name": "REMOTE1",
+                "tx": {"on": true, "src": "wbs-source", "codec": "ac3", "transport": "http", "kbps": 192, "host": "codec.example", "tls": true, "port": 8000,
+                       "mount": "/studio", "password": "test-only", "ttl": 32, "dialnorm": 23, "dialmode": "preset", "presets": [20, 21, 22, 23], "preset": "C"},
+                "rx": {"on": true, "codec": "mp3", "transport": "http", "port": 6000, "group": "239.1.2.3", "url": "https://codec.example/live", "jitter_ms": 500}}"#,
+        );
+        let next = apply(&LinkConfiguration::default_for(1), &body).unwrap();
+        assert_eq!(store::to_json(&next), Value::Object(body));
+    }
+
+    #[test]
+    fn each_refusal_names_the_field_in_the_order_of_the_checks() {
+        let first = LinkConfiguration::default_for(1);
+        for (bad, refusal) in [
+            (r#"{"name": 1, "tx": 1}"#, "name: a text of up to 8 characters"),
+            (r#"{"tx": 1, "rx": 1}"#, "tx: an object"),
+            (r#"{"rx": 1}"#, "rx: an object"),
+            (r#"{"tx": {"mount": "live"}, "rx": {"port": 80}}"#, "tx.mount: starts with /"),
+            (r#"{"tx": {"on": true, "preset": "E"}}"#, "tx.preset: A … D"),
+            (r#"{"tx": {"on": true}, "rx": {"port": 80}}"#, "tx.host: the far end, before ON"),
+        ] {
+            assert_eq!(apply(&first, &object_of(bad)).unwrap_err(), refusal, "{bad}");
+        }
+    }
+
     /// dialnorm FIXED, PRESET or AGILE (A/85 7.3, 7.4, 7.5); AGILE moves only once settled and out of ±2 decibels.
     #[test]
     fn dialnorm_fixed_preset_or_agile() {
