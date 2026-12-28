@@ -1,5 +1,44 @@
 # M429 CODEC LINK
 
+<!-- made:blocks -->
+## Block diagrams
+
+Solid lines: audio or data. Dotted lines: side chain or control. What each block does: [BLOCKS.md](BLOCKS.md).
+
+### M429 Codec Link Module
+
+```mermaid
+flowchart LR
+    M429__source(["SOURCE FLOW"])
+    M429__peak>"SEND PEAK"]
+    M429__programme>"PROGRAMME LOUDNESS"]
+    M429__dialnorm[["DIALNORM"]]
+    M429__encoder["ENCODER"]
+    M429__pack["PACKETIZER"]
+    M429__net(["INTERNET SEND"])
+    M429__arrive(["INTERNET RECEIVE"])
+    M429__track>"SEQUENCE TRACK"]
+    M429__decoder["DECODER"]
+    M429__meter>"RECEIVE PEAK"]
+    M429__buffer["JITTER BUFFER"]
+    M429__writer["CLOCKED WRITER"]
+    M429__flow(["RECEIVE FLOW"])
+    M429__source --> M429__encoder
+    M429__encoder --> M429__pack
+    M429__pack --> M429__net
+    M429__source --> M429__peak
+    M429__programme -.-> M429__dialnorm
+    M429__dialnorm -.-> M429__encoder
+    M429__arrive --> M429__track
+    M429__track --> M429__decoder
+    M429__decoder --> M429__buffer
+    M429__buffer --> M429__writer
+    M429__writer --> M429__flow
+    M429__decoder --> M429__meter
+```
+
+<!-- /made:blocks -->
+
 <!-- made:top -->
 | Module | What it does | Live module | Archive document | Core code |
 |---|---|---|---|---|

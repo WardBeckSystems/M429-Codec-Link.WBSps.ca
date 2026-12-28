@@ -30,9 +30,158 @@
       "resources": [
         "ResourceList",
         "DeviceInfo",
-        "State"
+        "State",
+        "X-Blocks"
       ],
-      "parameters": []
+      "parameters": [],
+      "blocks": [
+        {
+          "name": "M429/source",
+          "label": "SOURCE FLOW",
+          "role": "input",
+          "parameters": []
+        },
+        {
+          "name": "M429/peak",
+          "label": "SEND PEAK",
+          "role": "meter",
+          "parameters": []
+        },
+        {
+          "name": "M429/programme",
+          "label": "PROGRAMME LOUDNESS",
+          "role": "detector",
+          "parameters": []
+        },
+        {
+          "name": "M429/dialnorm",
+          "label": "DIALNORM",
+          "role": "control",
+          "parameters": []
+        },
+        {
+          "name": "M429/encoder",
+          "label": "ENCODER",
+          "role": "processor",
+          "parameters": []
+        },
+        {
+          "name": "M429/pack",
+          "label": "PACKETIZER",
+          "role": "processor",
+          "parameters": []
+        },
+        {
+          "name": "M429/net",
+          "label": "INTERNET SEND",
+          "role": "output",
+          "parameters": []
+        },
+        {
+          "name": "M429/arrive",
+          "label": "INTERNET RECEIVE",
+          "role": "input",
+          "parameters": []
+        },
+        {
+          "name": "M429/track",
+          "label": "SEQUENCE TRACK",
+          "role": "detector",
+          "parameters": []
+        },
+        {
+          "name": "M429/decoder",
+          "label": "DECODER",
+          "role": "processor",
+          "parameters": []
+        },
+        {
+          "name": "M429/meter",
+          "label": "RECEIVE PEAK",
+          "role": "meter",
+          "parameters": []
+        },
+        {
+          "name": "M429/buffer",
+          "label": "JITTER BUFFER",
+          "role": "delay",
+          "parameters": []
+        },
+        {
+          "name": "M429/writer",
+          "label": "CLOCKED WRITER",
+          "role": "processor",
+          "parameters": []
+        },
+        {
+          "name": "M429/flow",
+          "label": "RECEIVE FLOW",
+          "role": "output",
+          "parameters": []
+        }
+      ],
+      "connections": [
+        {
+          "source": "M429/source",
+          "destination": "M429/encoder",
+          "control": false
+        },
+        {
+          "source": "M429/encoder",
+          "destination": "M429/pack",
+          "control": false
+        },
+        {
+          "source": "M429/pack",
+          "destination": "M429/net",
+          "control": false
+        },
+        {
+          "source": "M429/source",
+          "destination": "M429/peak",
+          "control": false
+        },
+        {
+          "source": "M429/programme",
+          "destination": "M429/dialnorm",
+          "control": true
+        },
+        {
+          "source": "M429/dialnorm",
+          "destination": "M429/encoder",
+          "control": true
+        },
+        {
+          "source": "M429/arrive",
+          "destination": "M429/track",
+          "control": false
+        },
+        {
+          "source": "M429/track",
+          "destination": "M429/decoder",
+          "control": false
+        },
+        {
+          "source": "M429/decoder",
+          "destination": "M429/buffer",
+          "control": false
+        },
+        {
+          "source": "M429/buffer",
+          "destination": "M429/writer",
+          "control": false
+        },
+        {
+          "source": "M429/writer",
+          "destination": "M429/flow",
+          "control": false
+        },
+        {
+          "source": "M429/decoder",
+          "destination": "M429/meter",
+          "control": false
+        }
+      ]
     }
   ]
 }

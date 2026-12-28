@@ -1,0 +1,155 @@
+{
+ "format": 1,
+ "devices": [
+  {
+   "device": "M429",
+   "title": "Codec Link Module",
+   "plugin": "codec",
+   "source": [
+    "rust/src/link.rs",
+    "rust/src/opus.rs",
+    "rust/src/rtp.rs",
+    "rust/src/gstreamer.rs",
+    "rust/src/fifo.rs"
+   ],
+   "blocks": [
+    {
+     "id": "source",
+     "label": "SOURCE FLOW",
+     "role": "input",
+     "does": "the picked MXL flow, 48 kHz only; channels 1 and 2 (mono to both), read every 5 ms"
+    },
+    {
+     "id": "peak",
+     "label": "SEND PEAK",
+     "role": "meter",
+     "does": "peak of the two sent channels"
+    },
+    {
+     "id": "programme",
+     "label": "PROGRAMME LOUDNESS",
+     "role": "detector",
+     "does": "AC-3 with AGILE and no preset: reads /api/programme of the source every 5 s"
+    },
+    {
+     "id": "dialnorm",
+     "label": "DIALNORM",
+     "role": "control",
+     "does": "1 to 31, default 24; AGILE moves it after 300 loudness blocks, when over 2 dB out, at most every 30 s (the encoder restarts)"
+    },
+    {
+     "id": "encoder",
+     "label": "ENCODER",
+     "role": "processor",
+     "does": "Opus in the process (20 ms frames, inband FEC (forward error correction), 5 percent loss); MP3, AAC, AC-3 and Opus over HTTP by gst-launch-1.0; 32 to 320 kbit/s, default 128"
+    },
+    {
+     "id": "pack",
+     "label": "PACKETIZER",
+     "role": "processor",
+     "does": "RTP (Real-time Transport Protocol) payload, or an ADTS, Ogg or raw stream for HTTP"
+    },
+    {
+     "id": "net",
+     "label": "INTERNET SEND",
+     "role": "output",
+     "does": "UDP (default port 5200 + 2 per link, TTL 16) or an HTTP mount, optionally TLS"
+    },
+    {
+     "id": "arrive",
+     "label": "INTERNET RECEIVE",
+     "role": "input",
+     "does": "UDP port or multicast group, or an HTTP address"
+    },
+    {
+     "id": "track",
+     "label": "SEQUENCE TRACK",
+     "role": "detector",
+     "does": "RTP only: counts lost, late and jitter; for MP3, AAC and AC-3 repeats the last packet for up to 8 lost ones"
+    },
+    {
+     "id": "decoder",
+     "label": "DECODER",
+     "role": "processor",
+     "does": "Opus over RTP in the process: inband FEC for the last lost frame, concealment before it (gap at most 1 s); else gst-launch-1.0 to 48 kHz stereo"
+    },
+    {
+     "id": "meter",
+     "label": "RECEIVE PEAK",
+     "role": "meter",
+     "does": "peak of the decoded audio"
+    },
+    {
+     "id": "buffer",
+     "label": "JITTER BUFFER",
+     "role": "delay",
+     "does": "one codec frame plus the set jitter (default 60 ms); cut back when 100 ms over; silence after an underrun until full again"
+    },
+    {
+     "id": "writer",
+     "label": "CLOCKED WRITER",
+     "role": "processor",
+     "does": "writes blocks of at least 5 ms on the media clock; stops 500 ms after the last audio"
+    },
+    {
+     "id": "flow",
+     "label": "RECEIVE FLOW",
+     "role": "output",
+     "does": "wbs-codec-rx-N, 2 channels at 48 kHz"
+    }
+   ],
+   "connections": [
+    [
+     "source",
+     "encoder"
+    ],
+    [
+     "encoder",
+     "pack"
+    ],
+    [
+     "pack",
+     "net"
+    ],
+    [
+     "source",
+     "peak"
+    ],
+    [
+     "programme",
+     "dialnorm",
+     "control"
+    ],
+    [
+     "dialnorm",
+     "encoder",
+     "control"
+    ],
+    [
+     "arrive",
+     "track"
+    ],
+    [
+     "track",
+     "decoder"
+    ],
+    [
+     "decoder",
+     "buffer"
+    ],
+    [
+     "buffer",
+     "writer"
+    ],
+    [
+     "writer",
+     "flow"
+    ],
+    [
+     "decoder",
+     "meter"
+    ]
+   ]
+  }
+ ]
+}
