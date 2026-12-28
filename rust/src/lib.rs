@@ -152,81 +152,117 @@ pub(crate) fn apply(current: &LinkConfiguration, body: &Map<String, Value>) -> R
     if let Some(name) = text(body, "name", 8)? {
         next.name = name.to_uppercase();
     }
-    if let Some(transmit_value) = body.get("tx") {
-        let transmit_body = transmit_value.as_object().ok_or("tx: an object")?;
-        let transmit = &mut next.transmit;
-        if let Some(value) = flag(transmit_body, "on")? { transmit.on = value; }
-        if let Some(value) = text(transmit_body, "src", 128)? { transmit.source = value; }
-        if let Some(value) = text(transmit_body, "codec", 8)? { transmit.codec = Codec::parse(&value).ok_or("tx.codec: opus, mp3, aac or ac3")?; }
-        if let Some(value) = text(transmit_body, "transport", 8)? { transmit.transport = Transport::parse(&value).ok_or("tx.transport: rtp or http")?; }
-        if let Some(value) = number(transmit_body, "kbps", 32, 320)? {
-            transmit.kbps = *link::KBPS.iter().find(|offered| **offered as u64 == value).ok_or(format!("tx.kbps: one of {:?}", link::KBPS))?;
+    apply_transmit(&mut next.transmit, body)?;
+    apply_receive(&mut next.receive, body)?;
+    Ok(next)
+}
+
+/// Applies the `tx` object of `body`, when there is one. Why: the send side has its own fields and errors.
+fn apply_transmit(transmit: &mut TransmitConfiguration, body: &Map<String, Value>) -> Result<(), String> {
+    match body.get("tx") {
+        None => Ok(()),
+        Some(value) => transmit.apply(value.as_object().ok_or("tx: an object")?),
+    }
+}
+
+/// Applies the `rx` object of `body`, when there is one. Why: the receive side has its own fields and errors.
+fn apply_receive(receive: &mut ReceiveConfiguration, body: &Map<String, Value>) -> Result<(), String> {
+    match body.get("rx") {
+        None => Ok(()),
+        Some(value) => receive.apply(value.as_object().ok_or("rx: an object")?),
+    }
+}
+
+impl TransmitConfiguration {
+    /// Applies the fields of a `tx` object, or gives the first error.
+    ///
+    /// Why: `apply` calls it on a copy, so an error part of the way through changes nothing.
+    fn apply(&mut self, body: &Map<String, Value>) -> Result<(), String> {
+        if let Some(value) = flag(body, "on")? { self.on = value; }
+        if let Some(value) = text(body, "src", 128)? { self.source = value; }
+        if let Some(value) = text(body, "codec", 8)? { self.codec = Codec::parse(&value).ok_or("tx.codec: opus, mp3, aac or ac3")?; }
+        if let Some(value) = text(body, "transport", 8)? { self.transport = Transport::parse(&value).ok_or("tx.transport: rtp or http")?; }
+        if let Some(value) = number(body, "kbps", 32, 320)? {
+            self.kbps = *link::KBPS.iter().find(|offered| **offered as u64 == value).ok_or(format!("tx.kbps: one of {:?}", link::KBPS))?;
         }
-        if let Some(value) = text(transmit_body, "host", 253)? {
+        if let Some(value) = text(body, "host", 253)? {
             if value.chars().any(|character| !(character.is_ascii_alphanumeric() || ".-:".contains(character))) { return Err("tx.host: a name or an address".into()); }
-            transmit.host = value;
+            self.host = value;
         }
-        if let Some(value) = flag(transmit_body, "tls")? { transmit.tls = value; }
-        if let Some(value) = number(transmit_body, "port", 1, 65535)? { transmit.port = value as u16; }
-        if let Some(value) = text(transmit_body, "mount", 64)? {
+        if let Some(value) = flag(body, "tls")? { self.tls = value; }
+        if let Some(value) = number(body, "port", 1, 65535)? { self.port = value as u16; }
+        if let Some(value) = text(body, "mount", 64)? {
             if !value.starts_with('/') || value.contains(char::is_whitespace) { return Err("tx.mount: starts with /".into()); }
-            transmit.mount = value;
+            self.mount = value;
         }
-        if let Some(value) = text(transmit_body, "password", 64)? { transmit.password = value; }
-        if let Some(value) = number(transmit_body, "ttl", 1, 255)? { transmit.ttl = value as u32; }
+        if let Some(value) = text(body, "password", 64)? { self.password = value; }
+        if let Some(value) = number(body, "ttl", 1, 255)? { self.ttl = value as u32; }
+        self.apply_dialnorm(body)?;
+        if self.on && self.host.is_empty() { return Err("tx.host: the far end, before ON".into()); }
+        Ok(())
+    }
+
+    /// Applies the AC-3 dialnorm fields of a `tx` object: the mode, the presets, the preset in use and the dialnorm.
+    ///
+    /// Why: their order matters; `dialnorm` sets the preset in use or the fixed value, by the mode and presets before it.
+    fn apply_dialnorm(&mut self, body: &Map<String, Value>) -> Result<(), String> {
         // A/52 5.4.2.8: 1–31; 0 is reserved (a decoder reads it as 31), so it is refused here
         // A/85 7.3 FIXED, 7.4 PRESET, 7.5 AGILE
-        if let Some(value) = text(transmit_body, "dialmode", 8)? {
-            (transmit.agile, transmit.preset) = match value.to_ascii_lowercase().as_str() {
+        if let Some(value) = text(body, "dialmode", 8)? {
+            (self.agile, self.preset) = match value.to_ascii_lowercase().as_str() {
                 "fixed" => (false, None),
                 "agile" => (true, None),
-                "preset" => (false, Some(transmit.preset.unwrap_or(0))),
+                "preset" => (false, Some(self.preset.unwrap_or(0))),
                 _ => return Err("tx.dialmode: fixed, preset or agile".into()),
             };
         }
-        if let Some(presets_value) = transmit_body.get("presets") {
+        if let Some(presets_value) = body.get("presets") {
             let presets_array = presets_value.as_array().filter(|array| array.len() == 4).ok_or("tx.presets: four dialnorms, A … D")?;
             for (preset_index, value) in presets_array.iter().enumerate() {
-                transmit.presets[preset_index] = value.as_u64().filter(|dialnorm| (1..=31).contains(dialnorm)).ok_or("tx.presets: each 1 … 31")? as u8;
+                self.presets[preset_index] = value.as_u64().filter(|dialnorm| (1..=31).contains(dialnorm)).ok_or("tx.presets: each 1 … 31")? as u8;
             }
         }
         // the preset in use, A … D (or 1 … 4): PRESET mode. Why: the automation's switch (A/85 7.4)
-        if let Some(preset_value) = transmit_body.get("preset").filter(|preset_value| !preset_value.is_null()) {
+        if let Some(preset_value) = body.get("preset").filter(|preset_value| !preset_value.is_null()) {
             let preset_index = match preset_value {
                 Value::String(letter) if letter.len() == 1 && ("A"..="D").contains(&letter.to_ascii_uppercase().as_str()) => letter.to_ascii_uppercase().as_bytes()[0] - b'A',
                 _ => preset_value.as_u64().filter(|preset_number| (1..=4).contains(preset_number)).ok_or("tx.preset: A … D")? as u8 - 1,
             };
-            (transmit.agile, transmit.preset) = (false, Some(preset_index));
+            (self.agile, self.preset) = (false, Some(preset_index));
         }
         // dialnorm sets the preset in use in PRESET mode, else the fixed one; a whole setting (it has the presets, as
         // saved) sets the fixed one
-        if let Some(value) = number(transmit_body, "dialnorm", 1, 31)? {
-            match transmit.preset.filter(|_| !transmit_body.contains_key("presets")) {
-                Some(preset_index) => transmit.presets[preset_index as usize] = value as u8,
-                None => transmit.dialnorm = value as u8,
+        if let Some(value) = number(body, "dialnorm", 1, 31)? {
+            match self.preset.filter(|_| !body.contains_key("presets")) {
+                Some(preset_index) => self.presets[preset_index as usize] = value as u8,
+                None => self.dialnorm = value as u8,
             }
         }
-        if transmit.on && transmit.host.is_empty() { return Err("tx.host: the far end, before ON".into()); }
+        Ok(())
     }
-    if let Some(receive_value) = body.get("rx") {
-        let receive_body = receive_value.as_object().ok_or("rx: an object")?;
-        let receive = &mut next.receive;
-        if let Some(value) = flag(receive_body, "on")? { receive.on = value; }
-        if let Some(value) = text(receive_body, "codec", 8)? { receive.codec = Codec::parse(&value).ok_or("rx.codec: opus, mp3, aac or ac3")?; }
-        if let Some(value) = text(receive_body, "transport", 8)? { receive.transport = Transport::parse(&value).ok_or("rx.transport: rtp or http")?; }
-        if let Some(value) = number(receive_body, "port", 1024, 65535)? { receive.port = value as u16; }
-        if let Some(value) = text(receive_body, "group", 15)? {
+}
+
+impl ReceiveConfiguration {
+    /// Applies the fields of an `rx` object, or gives the first error.
+    ///
+    /// Why: `apply` calls it on a copy, so an error part of the way through changes nothing.
+    fn apply(&mut self, body: &Map<String, Value>) -> Result<(), String> {
+        if let Some(value) = flag(body, "on")? { self.on = value; }
+        if let Some(value) = text(body, "codec", 8)? { self.codec = Codec::parse(&value).ok_or("rx.codec: opus, mp3, aac or ac3")?; }
+        if let Some(value) = text(body, "transport", 8)? { self.transport = Transport::parse(&value).ok_or("rx.transport: rtp or http")?; }
+        if let Some(value) = number(body, "port", 1024, 65535)? { self.port = value as u16; }
+        if let Some(value) = text(body, "group", 15)? {
             if !(value.is_empty() || value.parse::<Ipv4Addr>().is_ok_and(|address| address.is_multicast())) { return Err("rx.group: empty or a multicast address".into()); }
-            receive.group = value;
+            self.group = value;
         }
-        if let Some(value) = text(receive_body, "url", 512)? {
+        if let Some(value) = text(body, "url", 512)? {
             if !(value.is_empty() || value.starts_with("http://") || value.starts_with("https://")) { return Err("rx.url: http:// or https://".into()); }
-            receive.url = value;
+            self.url = value;
         }
-        if let Some(value) = number(receive_body, "jitter_ms", 20, 2000)? { receive.jitter_milliseconds = value as u32; }
-        if receive.on && receive.transport == Transport::Http && receive.url.is_empty() { return Err("rx.url: the stream, before ON".into()); }
+        if let Some(value) = number(body, "jitter_ms", 20, 2000)? { self.jitter_milliseconds = value as u32; }
+        if self.on && self.transport == Transport::Http && self.url.is_empty() { return Err("rx.url: the stream, before ON".into()); }
+        Ok(())
     }
-    Ok(next)
 }
 
 /// Applies POST /api/codec, saves, and gives the new status. Why: the face's keys and screens send it.
@@ -310,6 +346,33 @@ mod tests {
             r#"{"name": "TOO LONG NAME"}"#,
         ] {
             assert!(apply(&first, &object_of(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_field_is_stored() {
+        let body = object_of(
+            r#"{"name": "REMOTE1",
+                "tx": {"on": true, "src": "wbs-source", "codec": "ac3", "transport": "http", "kbps": 192, "host": "codec.example", "tls": true, "port": 8000,
+                       "mount": "/studio", "password": "test-only", "ttl": 32, "dialnorm": 23, "dialmode": "preset", "presets": [20, 21, 22, 23], "preset": "C"},
+                "rx": {"on": true, "codec": "mp3", "transport": "http", "port": 6000, "group": "239.1.2.3", "url": "https://codec.example/live", "jitter_ms": 500}}"#,
+        );
+        let next = apply(&LinkConfiguration::default_for(1), &body).unwrap();
+        assert_eq!(store::to_json(&next), Value::Object(body));
+    }
+
+    #[test]
+    fn each_refusal_names_the_field_in_the_order_of_the_checks() {
+        let first = LinkConfiguration::default_for(1);
+        for (bad, refusal) in [
+            (r#"{"name": 1, "tx": 1}"#, "name: a text of up to 8 characters"),
+            (r#"{"tx": 1, "rx": 1}"#, "tx: an object"),
+            (r#"{"rx": 1}"#, "rx: an object"),
+            (r#"{"tx": {"mount": "live"}, "rx": {"port": 80}}"#, "tx.mount: starts with /"),
+            (r#"{"tx": {"on": true, "preset": "E"}}"#, "tx.preset: A … D"),
+            (r#"{"tx": {"on": true}, "rx": {"port": 80}}"#, "tx.host: the far end, before ON"),
+        ] {
+            assert_eq!(apply(&first, &object_of(bad)).unwrap_err(), refusal, "{bad}");
         }
     }
 
