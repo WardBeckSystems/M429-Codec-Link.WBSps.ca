@@ -349,6 +349,69 @@ mod tests {
         }
     }
 
+    /// Each field name alone, with the one saved value it changes and its refusal of a bad value: (side, name, value,
+    /// bad value, refusal). The rows are in the order of the checks.
+    const EACH_FIELD: [(&str, &str, &str, &str, &str); 22] = [
+        ("tx", "on", "false", "1", "on: true or false"),
+        ("tx", "src", r#""wbs-source""#, "1", "src: a text of up to 128 characters"),
+        ("tx", "codec", r#""mp3""#, r#""wav""#, "tx.codec: opus, mp3, aac or ac3"),
+        ("tx", "transport", r#""http""#, r#""tcp""#, "tx.transport: rtp or http"),
+        ("tx", "kbps", "192", "31", "kbps: 32 … 320"),
+        ("tx", "host", r#""codec.example""#, r#""a host""#, "tx.host: a name or an address"),
+        ("tx", "tls", "true", "1", "tls: true or false"),
+        ("tx", "port", "8000", "0", "port: 1 … 65535"),
+        ("tx", "mount", r#""/studio""#, r#""studio""#, "tx.mount: starts with /"),
+        ("tx", "password", r#""test-only""#, "1", "password: a text of up to 64 characters"),
+        ("tx", "ttl", "32", "256", "ttl: 1 … 255"),
+        ("tx", "dialmode", r#""agile""#, r#""auto""#, "tx.dialmode: fixed, preset or agile"),
+        ("tx", "presets", "[20,21,22,23]", "[20]", "tx.presets: four dialnorms, A … D"),
+        ("tx", "preset", r#""C""#, r#""E""#, "tx.preset: A … D"),
+        ("tx", "dialnorm", "23", "32", "dialnorm: 1 … 31"),
+        ("rx", "on", "true", "1", "on: true or false"),
+        ("rx", "codec", r#""mp3""#, r#""wav""#, "rx.codec: opus, mp3, aac or ac3"),
+        ("rx", "transport", r#""http""#, r#""tcp""#, "rx.transport: rtp or http"),
+        ("rx", "port", "6000", "80", "port: 1024 … 65535"),
+        ("rx", "group", r#""239.1.2.3""#, r#""10.0.0.1""#, "rx.group: empty or a multicast address"),
+        ("rx", "url", r#""https://codec.example/live""#, r#""ftp://codec.example""#, "rx.url: http:// or https://"),
+        ("rx", "jitter_ms", "500", "19", "jitter_ms: 20 … 2000"),
+    ];
+
+    #[test]
+    fn each_field_name_changes_its_own_setting() {
+        // Send ON needs a far end, so the start has one and ON is set to true here; every other row sets its own value.
+        let first = apply(&LinkConfiguration::default_for(1), &object_of(r#"{"tx": {"host": "far.example"}}"#)).unwrap();
+        for (side, name, value, _, _) in EACH_FIELD {
+            let value = if (side, name) == ("tx", "on") { "true" } else { value };
+            let next = apply(&first, &object_of(&format!(r#"{{"{side}": {{"{name}": {value}}}}}"#))).unwrap();
+            let mut expected = store::to_json(&first);
+            expected[side][name] = serde_json::from_str(value).unwrap();
+            // The preset in use and AGILE are each a dialnorm mode too.
+            match name {
+                "preset" => expected[side]["dialmode"] = json!("preset"),
+                "dialmode" => assert_eq!(expected[side]["preset"], Value::Null),
+                _ => {}
+            }
+            assert_eq!(store::to_json(&next), expected, "{side}.{name}");
+        }
+    }
+
+    #[test]
+    fn each_field_name_has_its_refusal_and_its_place_in_the_order() {
+        let first = LinkConfiguration::default_for(1);
+        for (side, name, _, bad, refusal) in EACH_FIELD {
+            let body = object_of(&format!(r#"{{"{side}": {{"{name}": {bad}}}}}"#));
+            assert_eq!(apply(&first, &body).unwrap_err(), refusal, "{side}.{name}");
+        }
+        for pair in EACH_FIELD.windows(2) {
+            let [(side, name, _, bad, refusal), (next_side, next_name, _, next_bad, _)] = pair else { unreachable!() };
+            if side != next_side {
+                continue;
+            }
+            let body = object_of(&format!(r#"{{"{side}": {{"{next_name}": {next_bad}, "{name}": {bad}}}}}"#));
+            assert_eq!(apply(&first, &body).unwrap_err(), *refusal, "{side}.{name} before {next_name}");
+        }
+    }
+
     #[test]
     fn every_field_is_stored() {
         let body = object_of(
