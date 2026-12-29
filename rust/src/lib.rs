@@ -173,71 +173,173 @@ fn apply_receive(receive: &mut ReceiveConfiguration, body: &Map<String, Value>) 
     }
 }
 
+/// Reads one field of a `tx` or `rx` object and stores it: the side's settings, the object, the field's name.
+type FieldHandler<Side> = fn(&mut Side, &Map<String, Value>, &str) -> Result<(), String>;
+
+/// The fields of a `tx` object by name, in the order of the checks.
+///
+/// Why: the order matters; `dialnorm` sets the preset in use or the fixed value, by the mode and presets before it.
+/// A/52 5.4.2.8: 1–31; 0 is reserved (a decoder reads it as 31), so it is refused. A/85 7.3 FIXED, 7.4 PRESET, 7.5 AGILE.
+const TRANSMIT_FIELDS: &[(&str, FieldHandler<TransmitConfiguration>)] = &[
+    ("on", |transmit, body, name| set_flag(&mut transmit.on, body, name)),
+    ("src", |transmit, body, name| set_text(&mut transmit.source, body, name, 128)),
+    ("codec", |transmit, body, name| set_parsed(&mut transmit.codec, body, name, Codec::parse, "tx.codec: opus, mp3, aac or ac3")),
+    ("transport", |transmit, body, name| set_parsed(&mut transmit.transport, body, name, Transport::parse, "tx.transport: rtp or http")),
+    ("kbps", set_bit_rate),
+    ("host", set_host),
+    ("tls", |transmit, body, name| set_flag(&mut transmit.tls, body, name)),
+    ("port", |transmit, body, name| {
+        if let Some(value) = number(body, name, 1, 65535)? { transmit.port = value as u16; }
+        Ok(())
+    }),
+    ("mount", set_mount),
+    ("password", |transmit, body, name| set_text(&mut transmit.password, body, name, 64)),
+    ("ttl", |transmit, body, name| {
+        if let Some(value) = number(body, name, 1, 255)? { transmit.ttl = value as u32; }
+        Ok(())
+    }),
+    ("dialmode", set_dialnorm_mode),
+    ("presets", set_presets),
+    ("preset", set_preset_in_use),
+    ("dialnorm", set_dialnorm),
+];
+
+/// The fields of an `rx` object by name, in the order of the checks.
+const RECEIVE_FIELDS: &[(&str, FieldHandler<ReceiveConfiguration>)] = &[
+    ("on", |receive, body, name| set_flag(&mut receive.on, body, name)),
+    ("codec", |receive, body, name| set_parsed(&mut receive.codec, body, name, Codec::parse, "rx.codec: opus, mp3, aac or ac3")),
+    ("transport", |receive, body, name| set_parsed(&mut receive.transport, body, name, Transport::parse, "rx.transport: rtp or http")),
+    ("port", |receive, body, name| {
+        if let Some(value) = number(body, name, 1024, 65535)? { receive.port = value as u16; }
+        Ok(())
+    }),
+    ("group", set_group),
+    ("url", set_address),
+    ("jitter_ms", |receive, body, name| {
+        if let Some(value) = number(body, name, 20, 2000)? { receive.jitter_milliseconds = value as u32; }
+        Ok(())
+    }),
+];
+
+/// Stores a yes/no field, when it is given.
+fn set_flag(setting: &mut bool, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = flag(body, name)? { *setting = value; }
+    Ok(())
+}
+
+/// Stores a text field, when it is given.
+fn set_text(setting: &mut String, body: &Map<String, Value>, name: &str, maximum_length: usize) -> Result<(), String> {
+    if let Some(value) = text(body, name, maximum_length)? { *setting = value; }
+    Ok(())
+}
+
+/// Stores a field that is one of a few words, when it is given.
+fn set_parsed<Choice>(setting: &mut Choice, body: &Map<String, Value>, name: &str, parse: fn(&str) -> Option<Choice>, refusal: &str) -> Result<(), String> {
+    if let Some(value) = text(body, name, 8)? { *setting = parse(&value).ok_or(refusal)?; }
+    Ok(())
+}
+
+/// `tx.kbps`: one of the offered bit rates.
+fn set_bit_rate(transmit: &mut TransmitConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = number(body, name, 32, 320)? {
+        transmit.kbps = *link::KBPS.iter().find(|offered| **offered as u64 == value).ok_or(format!("tx.kbps: one of {:?}", link::KBPS))?;
+    }
+    Ok(())
+}
+
+/// `tx.host`: the far end.
+fn set_host(transmit: &mut TransmitConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = text(body, name, 253)? {
+        if value.chars().any(|character| !(character.is_ascii_alphanumeric() || ".-:".contains(character))) { return Err("tx.host: a name or an address".into()); }
+        transmit.host = value;
+    }
+    Ok(())
+}
+
+/// `tx.mount`: the mount point on the streaming server.
+fn set_mount(transmit: &mut TransmitConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = text(body, name, 64)? {
+        if !value.starts_with('/') || value.contains(char::is_whitespace) { return Err("tx.mount: starts with /".into()); }
+        transmit.mount = value;
+    }
+    Ok(())
+}
+
+/// `tx.dialmode`: AC-3 dialnorm FIXED, PRESET or AGILE.
+fn set_dialnorm_mode(transmit: &mut TransmitConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = text(body, name, 8)? {
+        (transmit.agile, transmit.preset) = match value.to_ascii_lowercase().as_str() {
+            "fixed" => (false, None),
+            "agile" => (true, None),
+            "preset" => (false, Some(transmit.preset.unwrap_or(0))),
+            _ => return Err("tx.dialmode: fixed, preset or agile".into()),
+        };
+    }
+    Ok(())
+}
+
+/// `tx.presets`: the four preset dialnorms, A … D.
+fn set_presets(transmit: &mut TransmitConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(presets_value) = body.get(name) {
+        let presets_array = presets_value.as_array().filter(|array| array.len() == 4).ok_or("tx.presets: four dialnorms, A … D")?;
+        for (preset_index, value) in presets_array.iter().enumerate() {
+            transmit.presets[preset_index] = value.as_u64().filter(|dialnorm| (1..=31).contains(dialnorm)).ok_or("tx.presets: each 1 … 31")? as u8;
+        }
+    }
+    Ok(())
+}
+
+/// `tx.preset`: the preset in use, A … D (or 1 … 4): PRESET mode. Why: the automation's switch (A/85 7.4).
+fn set_preset_in_use(transmit: &mut TransmitConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(preset_value) = body.get(name).filter(|preset_value| !preset_value.is_null()) {
+        let preset_index = match preset_value {
+            Value::String(letter) if letter.len() == 1 && ("A"..="D").contains(&letter.to_ascii_uppercase().as_str()) => letter.to_ascii_uppercase().as_bytes()[0] - b'A',
+            _ => preset_value.as_u64().filter(|preset_number| (1..=4).contains(preset_number)).ok_or("tx.preset: A … D")? as u8 - 1,
+        };
+        (transmit.agile, transmit.preset) = (false, Some(preset_index));
+    }
+    Ok(())
+}
+
+/// `tx.dialnorm`: it sets the preset in use in PRESET mode, else the fixed one; a whole setting (it has the presets, as
+/// saved) sets the fixed one.
+fn set_dialnorm(transmit: &mut TransmitConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = number(body, name, 1, 31)? {
+        match transmit.preset.filter(|_| !body.contains_key("presets")) {
+            Some(preset_index) => transmit.presets[preset_index as usize] = value as u8,
+            None => transmit.dialnorm = value as u8,
+        }
+    }
+    Ok(())
+}
+
+/// `rx.group`: the multicast group to join, or empty.
+fn set_group(receive: &mut ReceiveConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = text(body, name, 15)? {
+        if !(value.is_empty() || value.parse::<Ipv4Addr>().is_ok_and(|address| address.is_multicast())) { return Err("rx.group: empty or a multicast address".into()); }
+        receive.group = value;
+    }
+    Ok(())
+}
+
+/// `rx.url`: the HTTP stream to play, or empty.
+fn set_address(receive: &mut ReceiveConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
+    if let Some(value) = text(body, name, 512)? {
+        if !(value.is_empty() || value.starts_with("http://") || value.starts_with("https://")) { return Err("rx.url: http:// or https://".into()); }
+        receive.url = value;
+    }
+    Ok(())
+}
+
 impl TransmitConfiguration {
     /// Applies the fields of a `tx` object, or gives the first error.
     ///
     /// Why: `apply` calls it on a copy, so an error part of the way through changes nothing.
     fn apply(&mut self, body: &Map<String, Value>) -> Result<(), String> {
-        if let Some(value) = flag(body, "on")? { self.on = value; }
-        if let Some(value) = text(body, "src", 128)? { self.source = value; }
-        if let Some(value) = text(body, "codec", 8)? { self.codec = Codec::parse(&value).ok_or("tx.codec: opus, mp3, aac or ac3")?; }
-        if let Some(value) = text(body, "transport", 8)? { self.transport = Transport::parse(&value).ok_or("tx.transport: rtp or http")?; }
-        if let Some(value) = number(body, "kbps", 32, 320)? {
-            self.kbps = *link::KBPS.iter().find(|offered| **offered as u64 == value).ok_or(format!("tx.kbps: one of {:?}", link::KBPS))?;
+        for (name, handler) in TRANSMIT_FIELDS {
+            handler(self, body, name)?;
         }
-        if let Some(value) = text(body, "host", 253)? {
-            if value.chars().any(|character| !(character.is_ascii_alphanumeric() || ".-:".contains(character))) { return Err("tx.host: a name or an address".into()); }
-            self.host = value;
-        }
-        if let Some(value) = flag(body, "tls")? { self.tls = value; }
-        if let Some(value) = number(body, "port", 1, 65535)? { self.port = value as u16; }
-        if let Some(value) = text(body, "mount", 64)? {
-            if !value.starts_with('/') || value.contains(char::is_whitespace) { return Err("tx.mount: starts with /".into()); }
-            self.mount = value;
-        }
-        if let Some(value) = text(body, "password", 64)? { self.password = value; }
-        if let Some(value) = number(body, "ttl", 1, 255)? { self.ttl = value as u32; }
-        self.apply_dialnorm(body)?;
         if self.on && self.host.is_empty() { return Err("tx.host: the far end, before ON".into()); }
-        Ok(())
-    }
-
-    /// Applies the AC-3 dialnorm fields of a `tx` object: the mode, the presets, the preset in use and the dialnorm.
-    ///
-    /// Why: their order matters; `dialnorm` sets the preset in use or the fixed value, by the mode and presets before it.
-    fn apply_dialnorm(&mut self, body: &Map<String, Value>) -> Result<(), String> {
-        // A/52 5.4.2.8: 1–31; 0 is reserved (a decoder reads it as 31), so it is refused here
-        // A/85 7.3 FIXED, 7.4 PRESET, 7.5 AGILE
-        if let Some(value) = text(body, "dialmode", 8)? {
-            (self.agile, self.preset) = match value.to_ascii_lowercase().as_str() {
-                "fixed" => (false, None),
-                "agile" => (true, None),
-                "preset" => (false, Some(self.preset.unwrap_or(0))),
-                _ => return Err("tx.dialmode: fixed, preset or agile".into()),
-            };
-        }
-        if let Some(presets_value) = body.get("presets") {
-            let presets_array = presets_value.as_array().filter(|array| array.len() == 4).ok_or("tx.presets: four dialnorms, A … D")?;
-            for (preset_index, value) in presets_array.iter().enumerate() {
-                self.presets[preset_index] = value.as_u64().filter(|dialnorm| (1..=31).contains(dialnorm)).ok_or("tx.presets: each 1 … 31")? as u8;
-            }
-        }
-        // the preset in use, A … D (or 1 … 4): PRESET mode. Why: the automation's switch (A/85 7.4)
-        if let Some(preset_value) = body.get("preset").filter(|preset_value| !preset_value.is_null()) {
-            let preset_index = match preset_value {
-                Value::String(letter) if letter.len() == 1 && ("A"..="D").contains(&letter.to_ascii_uppercase().as_str()) => letter.to_ascii_uppercase().as_bytes()[0] - b'A',
-                _ => preset_value.as_u64().filter(|preset_number| (1..=4).contains(preset_number)).ok_or("tx.preset: A … D")? as u8 - 1,
-            };
-            (self.agile, self.preset) = (false, Some(preset_index));
-        }
-        // dialnorm sets the preset in use in PRESET mode, else the fixed one; a whole setting (it has the presets, as
-        // saved) sets the fixed one
-        if let Some(value) = number(body, "dialnorm", 1, 31)? {
-            match self.preset.filter(|_| !body.contains_key("presets")) {
-                Some(preset_index) => self.presets[preset_index as usize] = value as u8,
-                None => self.dialnorm = value as u8,
-            }
-        }
         Ok(())
     }
 }
@@ -247,19 +349,9 @@ impl ReceiveConfiguration {
     ///
     /// Why: `apply` calls it on a copy, so an error part of the way through changes nothing.
     fn apply(&mut self, body: &Map<String, Value>) -> Result<(), String> {
-        if let Some(value) = flag(body, "on")? { self.on = value; }
-        if let Some(value) = text(body, "codec", 8)? { self.codec = Codec::parse(&value).ok_or("rx.codec: opus, mp3, aac or ac3")?; }
-        if let Some(value) = text(body, "transport", 8)? { self.transport = Transport::parse(&value).ok_or("rx.transport: rtp or http")?; }
-        if let Some(value) = number(body, "port", 1024, 65535)? { self.port = value as u16; }
-        if let Some(value) = text(body, "group", 15)? {
-            if !(value.is_empty() || value.parse::<Ipv4Addr>().is_ok_and(|address| address.is_multicast())) { return Err("rx.group: empty or a multicast address".into()); }
-            self.group = value;
+        for (name, handler) in RECEIVE_FIELDS {
+            handler(self, body, name)?;
         }
-        if let Some(value) = text(body, "url", 512)? {
-            if !(value.is_empty() || value.starts_with("http://") || value.starts_with("https://")) { return Err("rx.url: http:// or https://".into()); }
-            self.url = value;
-        }
-        if let Some(value) = number(body, "jitter_ms", 20, 2000)? { self.jitter_milliseconds = value as u32; }
         if self.on && self.transport == Transport::Http && self.url.is_empty() { return Err("rx.url: the stream, before ON".into()); }
         Ok(())
     }
