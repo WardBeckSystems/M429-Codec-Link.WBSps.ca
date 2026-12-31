@@ -13,7 +13,7 @@ use crate::rtp::{self, Deframer, Got, Track};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -276,6 +276,19 @@ pub(crate) struct ReceiveCore {
     /// Bytes of the GStreamer output not yet a whole stereo float sample.
     rest: Vec<u8>,
     pub(crate) http_bytes: u64,
+    /// The name of the decoder program in the log, and when it started last.
+    label: String,
+    started: Instant,
+}
+
+/// The time between two starts of a decoder program that ends. Why: as the send side; a pipeline that cannot run must not
+/// start as fast as the computer can.
+const AGAIN: Duration = Duration::from_secs(2);
+
+/// Starts the decoder program of a receiving link. Why: the start of the link and each later start use the same pipeline.
+fn start_decoder(codec: Codec, transport: Transport, label: &str) -> Result<GstreamerChild, String> {
+    let (_, aac_decoder, mp3_decoder) = gstreamer::elements();
+    GstreamerChild::start(label, &gstreamer::receive_text(codec, transport, &aac_decoder, &mp3_decoder))
 }
 
 enum ReceiveDecoder {
@@ -289,10 +302,24 @@ impl ReceiveCore {
         let decoder = if codec == Codec::Opus && transport == Transport::Rtp {
             ReceiveDecoder::Opus(OpusReceiver::new()?)
         } else {
-            let (_, aac_decoder, mp3_decoder) = gstreamer::elements();
-            ReceiveDecoder::Gstreamer(GstreamerChild::start(label, &gstreamer::receive_text(codec, transport, &aac_decoder, &mp3_decoder))?)
+            ReceiveDecoder::Gstreamer(start_decoder(codec, transport, label)?)
         };
-        Ok(ReceiveCore { codec, transport, decoder, track: Track::default(), epoch: Instant::now(), pcm: Vec::new(), rest: Vec::new(), http_bytes: 0 })
+        Ok(ReceiveCore { label: label.to_string(), started: Instant::now(), codec, transport, decoder, track: Track::default(), epoch: Instant::now(), pcm: Vec::new(), rest: Vec::new(), http_bytes: 0 })
+    }
+
+    /// Starts the decoder program again when it ended and AGAIN has passed since its last start. True when it did.
+    ///
+    /// Why: it ends at data that it cannot read. The link then stayed silent until a person turned it off and on.
+    pub(crate) fn start_again(&mut self, now: Instant) -> bool {
+        let ReceiveDecoder::Gstreamer(child) = &mut self.decoder else { return false };
+        if now.saturating_duration_since(self.started) < AGAIN || child.alive() {
+            return false;
+        }
+        self.started = now;
+        let Ok(next) = start_decoder(self.codec, self.transport, &self.label) else { return false };
+        *child = next;
+        self.rest.clear();
+        true
     }
 
     /// Takes one packet (RTP) or chunk (HTTP) that arrived at `at`. Why: the network thread gives each.
@@ -576,28 +603,53 @@ pub(crate) fn start_receive(link_number: usize, configuration: ReceiveConfigurat
     Run { stop, thread: Some(thread) }
 }
 
+/// The most packets that one pass of the receive thread decodes.
+const MOST_EACH_PASS: usize = 64;
+
+/// The packets of a source with the time each one came, and the flag that stops the source.
+type Source = (Receiver<(Vec<u8>, Instant)>, Arc<AtomicBool>);
+
+/// Opens the network side of a receiving link.
+fn open_source(configuration: &ReceiveConfiguration, network_error: &Arc<Mutex<String>>) -> Result<Source, String> {
+    let (packet_sender, packet_receiver) = sync_channel::<(Vec<u8>, Instant)>(net::MOST_WAITING);
+    let stop = Arc::new(AtomicBool::new(false));
+    match configuration.transport {
+        Transport::Rtp => {
+            let group = configuration.group.parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_multicast);
+            net::udp_source(configuration.port, group, packet_sender, stop.clone())?;
+        }
+        Transport::Http => net::http_source(configuration.url.clone(), packet_sender, stop.clone(), network_error.clone()),
+    }
+    Ok((packet_receiver, stop))
+}
+
+/// Starts the decoder of a receiving link again when it ended (`ReceiveCore::start_again`). An HTTP stream is then opened
+/// again too.
+///
+/// Why: some streams tell their format at the start only, and a new decoder must hear it.
+fn follow_decoder(core: &mut ReceiveCore, configuration: &ReceiveConfiguration, network_error: &Arc<Mutex<String>>, source: (&mut Receiver<(Vec<u8>, Instant)>, &mut Arc<AtomicBool>)) {
+    if !core.start_again(Instant::now()) || configuration.transport != Transport::Http {
+        return;
+    }
+    if let Ok(next) = open_source(configuration, network_error) {
+        source.1.store(true, Ordering::Relaxed);
+        (*source.0, *source.1) = next;
+    }
+}
+
 /// The receive thread: the network's packets into the codec, the samples into the jitter buffer, and each 5 milliseconds the
 /// due samples on the TAI (International Atomic Time) clock into `wbs-codec-rx-<n>`.
 ///
 /// Why: the flow moves on the Tap's clock whatever the network does; a gap shows as a slip, never as a stall.
 fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: String, stats: Arc<Mutex<Stats>>, stop: Arc<AtomicBool>) {
-    let (packet_sender, packet_receiver) = channel::<(Vec<u8>, Instant)>();
     let network_error = Arc::new(Mutex::new(String::new()));
-    let net_stop = Arc::new(AtomicBool::new(false));
-    let opened = match configuration.transport {
-        Transport::Rtp => {
-            let group = configuration.group.parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_multicast);
-            net::udp_source(configuration.port, group, packet_sender, net_stop.clone())
-        }
-        Transport::Http => {
-            net::http_source(configuration.url.clone(), packet_sender, net_stop.clone(), network_error.clone());
-            Ok(())
+    let (mut packet_receiver, mut net_stop) = match open_source(&configuration, &network_error) {
+        Ok(opened) => opened,
+        Err(error) => {
+            fail(&stats, error);
+            return;
         }
     };
-    if let Err(error) = opened {
-        fail(&stats, error);
-        return;
-    }
     let mut core = match ReceiveCore::new(configuration.codec, configuration.transport, &label) {
         Ok(core) => core,
         Err(error) => {
@@ -626,7 +678,9 @@ fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: 
                 if let Err(error) = core.push(&packet, at) {
                     failure = error;
                 }
-                for (packet, at) in packet_receiver.try_iter() {
+                // Some packets each pass. Why: with a sender faster than the decoder, a pass with no limit never ended, and the
+                // link could not be stopped.
+                for (packet, at) in packet_receiver.try_iter().take(MOST_EACH_PASS) {
                     bytes += packet.len() as u64;
                     got += 1;
                     if let Err(error) = core.push(&packet, at) {
@@ -666,6 +720,7 @@ fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: 
         if failure.is_empty() {
             failure = core.gstreamer_error();
         }
+        follow_decoder(&mut core, &configuration, &network_error, (&mut packet_receiver, &mut net_stop));
         if failure.is_empty() {
             failure = network_error.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         }
@@ -711,6 +766,28 @@ pub(crate) fn stats_json(stats: &Stats) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A decoder program that ended starts again, and not before its time. It needs GStreamer on this computer.
+    #[test]
+    fn a_decoder_that_ended_starts_again() {
+        if !wbs_common::which("gst-launch-1.0") {
+            return;
+        }
+        let mut core = ReceiveCore::new(Codec::Mp3, Transport::Http, "TEST").unwrap();
+        let ReceiveDecoder::Gstreamer(child) = &mut core.decoder else { panic!("an HTTP link decodes with GStreamer") };
+        // the end of its input ends the program
+        child.stdin.take();
+        let until = Instant::now() + Duration::from_secs(20);
+        while core.gstreamer_error().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!core.gstreamer_error().is_empty(), "the program ended");
+        let started = core.started;
+        assert!(!core.start_again(started + AGAIN / 2) && !core.gstreamer_error().is_empty());
+        assert!(core.start_again(started + AGAIN));
+        assert!(core.gstreamer_error().is_empty() && core.push(b"more", Instant::now()).is_ok());
+        assert!(!core.start_again(started + AGAIN * 3), "it runs");
+    }
 
     #[test]
     fn names_round_trip() {

@@ -10,7 +10,7 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -144,20 +144,31 @@ impl Sink {
     }
 }
 
-/// Gives the address that the receiver binds: 127.0.0.1 in the profile Local only, else every interface.
-/// Why: Local only hears no other computer (Ward-Beck-Audio-Tap#115).
-fn receive_address(loopback_only: bool) -> Ipv4Addr {
-    if loopback_only {
-        Ipv4Addr::LOCALHOST
-    } else {
-        Ipv4Addr::UNSPECIFIED
+/// Gives the address that the receiver binds: 127.0.0.1 in the profile Local only, else the multicast group, else every
+/// interface. Why: Local only hears no other computer (Ward-Beck-Audio-Tap#115). A socket on the group takes no packet
+/// that somebody sends straight to the port, and none of another group. Windows cannot bind a group.
+fn receive_address(loopback_only: bool, group: Option<Ipv4Addr>) -> Ipv4Addr {
+    match group {
+        _ if loopback_only => Ipv4Addr::LOCALHOST,
+        Some(group_address) if cfg!(unix) => group_address,
+        _ => Ipv4Addr::UNSPECIFIED,
     }
+}
+
+/// The most packets (or parts of a stream) that wait for the decoder. Why: every machine that reaches the port can send, and
+/// faster than the decoder works. What waits is memory.
+pub(crate) const MOST_WAITING: usize = 1024;
+
+/// Hands a packet to the decoder, or drops it while MOST_WAITING wait. Gives false when the link ended.
+/// Why: see `MOST_WAITING`. A lost packet is concealed like one that the network lost.
+fn hand_over(out: &SyncSender<(Vec<u8>, Instant)>, packet: &[u8]) -> bool {
+    !matches!(out.try_send((packet.to_vec(), Instant::now())), Err(TrySendError::Disconnected(_)))
 }
 
 /// Receives RTP on `port` (and joins `group` when it is a multicast address) until `stop`; each packet goes to
 /// `out` with its arrival time. Why: link.rs reads them on its own thread, and the socket never blocks the stop.
-pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: Sender<(Vec<u8>, Instant)>, stop: Arc<AtomicBool>) -> Result<(), String> {
-    let bind = receive_address(wbs_common::profile::gates().loopback_only);
+pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: SyncSender<(Vec<u8>, Instant)>, stop: Arc<AtomicBool>) -> Result<(), String> {
+    let bind = receive_address(wbs_common::profile::gates().loopback_only, group);
     let socket = UdpSocket::bind((bind, port)).map_err(|error| format!("UDP port {port}: {error}"))?;
     if let Some(group_address) = group {
         // the gate of each multicast join of the Tap: Local only joins nothing, and nothing joins on a local only adapter
@@ -172,7 +183,7 @@ pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: Sender<(Vec<u8
         let mut buffer = vec![0u8; 65536];
         while !stop.load(Ordering::Relaxed) {
             if let Ok((byte_count, _)) = socket.recv_from(&mut buffer) {
-                if out.send((buffer[..byte_count].to_vec(), Instant::now())).is_err() {
+                if !hand_over(&out, &buffer[..byte_count]) {
                     break;
                 }
             }
@@ -197,8 +208,8 @@ fn private_addresses(host_and_port: &str) -> std::io::Result<Vec<SocketAddr>> {
 }
 
 /// Reads the HTTP stream at `url` until `stop`, in chunks to `out`; a broken stream opens again after 2 s, and each
-/// error goes to `last_error`. Why: a station's stream or a far codec's HTTP output is one endless GET.
-pub(crate) fn http_source(url: String, out: Sender<(Vec<u8>, Instant)>, stop: Arc<AtomicBool>, last_error: Arc<std::sync::Mutex<String>>) {
+/// error goes to `last_error`. While MOST_WAITING parts wait, it does not read on. Why: a station's stream or a far codec's HTTP output is one endless GET.
+pub(crate) fn http_source(url: String, out: SyncSender<(Vec<u8>, Instant)>, stop: Arc<AtomicBool>, last_error: Arc<std::sync::Mutex<String>>) {
     wbs_common::spawn_named("codec-http-rx", move || {
         let builder = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout_read(Duration::from_secs(5));
         let agent = if has_clear_login(&url) { builder.resolver(private_addresses).build() } else { builder.build() };
@@ -235,10 +246,26 @@ pub(crate) fn http_source(url: String, out: Sender<(Vec<u8>, Instant)>, stop: Ar
 mod tests {
     use super::*;
 
+    /// A sender that is faster than the decoder fills the queue up to its limit only.
+    #[test]
+    fn the_queue_of_packets_has_an_end() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(MOST_WAITING);
+        for _ in 0..MOST_WAITING * 3 {
+            assert!(hand_over(&sender, b"packet"));
+        }
+        assert_eq!(receiver.try_iter().count(), MOST_WAITING);
+        drop(receiver);
+        assert!(!hand_over(&sender, b"packet"), "the link ended");
+    }
+
     #[test]
     fn local_only_receives_on_this_computer_only() {
-        assert_eq!(receive_address(true), Ipv4Addr::LOCALHOST);
-        assert_eq!(receive_address(false), Ipv4Addr::UNSPECIFIED);
+        let group = Ipv4Addr::new(239, 1, 2, 3);
+        assert_eq!(receive_address(true, None), Ipv4Addr::LOCALHOST);
+        assert_eq!(receive_address(true, Some(group)), Ipv4Addr::LOCALHOST);
+        assert_eq!(receive_address(false, None), Ipv4Addr::UNSPECIFIED);
+        // a packet sent straight to the port is not of the group
+        assert_eq!(receive_address(false, Some(group)), if cfg!(unix) { group } else { Ipv4Addr::UNSPECIFIED });
     }
 
     #[test]
