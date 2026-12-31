@@ -5,7 +5,7 @@
 //! Why a separate file: the host contract (wbs_plugin::Plugin) is one job, apart from the links. Used by lib.rs
 //! (plug() is re-exported) and by the Tap host, which calls plug().
 
-use wbs_plugin::reply::{json_error, loads_obj};
+use wbs_plugin::reply::{json_error, loads_object};
 use wbs_plugin::{json_reply, Plugin, RouteResult};
 
 /// The CODEC LINK plugin. Why: the host calls its methods for each request and at the start.
@@ -24,7 +24,7 @@ impl Plugin for CodecPlugin {
     }
     fn post(&self, path: &str, body: &str) -> Option<RouteResult> {
         // A refused change answers 400 with its reason (the face shows it), not 500.
-        (path == "/api/codec").then(|| Ok(loads_obj(body).and_then(|body| crate::post(&body)).map_or_else(|error| json_error(400, &error), |reply| json_reply(&reply))))
+        (path == "/api/codec").then(|| Ok(loads_object(body).and_then(|body| crate::post(&body)).map_or_else(|error| json_error(400, &error), |reply| json_reply(&reply))))
     }
 }
 

@@ -169,7 +169,7 @@ impl Drop for GstreamerChild {
 impl GstreamerChild {
     /// Starts gst-launch-1.0 with the pipeline `text`. Why: the senders and receivers of MP3, AAC and HTTP.
     pub(crate) fn start(label: &str, text: &str) -> Result<GstreamerChild, String> {
-        wbs_log::info("codec", &format!("{label}: gst-launch-1.0 {text}"));
+        wbs_log::information("codec", &format!("{label}: gst-launch-1.0 {text}"));
         let mut command = Command::new(launch());
         command.args(arguments(text)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // On Linux, the child stops when the Tap stops.

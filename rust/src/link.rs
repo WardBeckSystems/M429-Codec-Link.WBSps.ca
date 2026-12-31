@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wbs_mxl::{engine, media_now, ClockedWriter, MxlFlow};
-use wbs_rackio::{peaks, peaks_f64, Reader, MAX_BLOCK, RING_S};
+use wbs_rackio::{peaks, peaks_of_double_samples, Reader, MAXIMUM_BLOCK, RING_SECONDS};
 
 /// The rate of every link. Why: the flows, Opus and the decoders' output are 48 kilohertz.
 pub(crate) const RATE: u32 = 48_000;
@@ -486,7 +486,7 @@ fn transmit_loop(link_number: usize, configuration: TransmitConfiguration, stats
                 let query = format!("flow={}", configuration.source);
                 let reply = wbs_plugin::route_get("/api/programme", &query).and_then(|response| wbs_plugin::params::reply_value(&response)).unwrap_or_default();
                 if let Some(next_dialnorm) = agile_next(dialnorm, reply["programme"].as_f64(), reply["blocks"].as_u64().unwrap_or(0)).filter(|_| moved.elapsed() >= AGILE_EVERY) {
-                    wbs_log::info("codec", &format!("{label}: AGILE dialnorm {dialnorm} -> {next_dialnorm} (PROGRAMME {} LKFS)", reply["programme"]));
+                    wbs_log::information("codec", &format!("{label}: AGILE dialnorm {dialnorm} -> {next_dialnorm} (PROGRAMME {} LKFS)", reply["programme"]));
                     (dialnorm, moved) = (next_dialnorm, Instant::now());
                     break;
                 }
@@ -508,11 +508,11 @@ fn transmit_loop(link_number: usize, configuration: TransmitConfiguration, stats
                     reader = None;
                     continue;
                 };
-                let ring_length = open_reader.len().max(1);
+                let ring_length = open_reader.ring_length().max(1);
                 let mut available = (head + ring_length - cursor) % ring_length;
-                if available > MAX_BLOCK {
-                    cursor = (head + ring_length - MAX_BLOCK) % ring_length;
-                    available = MAX_BLOCK;
+                if available > MAXIMUM_BLOCK {
+                    cursor = (head + ring_length - MAXIMUM_BLOCK) % ring_length;
+                    available = MAXIMUM_BLOCK;
                 }
                 if available > 0 {
                     let block = open_reader.read(cursor, available);
@@ -608,7 +608,7 @@ fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: 
     };
     let mxl_engine = engine();
     let flow_id = receive_flow(link_number);
-    let flow = Arc::new(MxlFlow::new(&mxl_engine.shm_base_dir(), &mxl_engine.domain_id(), &flow_id, &label, RATE, 2, RATE as usize * RING_S, 256, "rack"));
+    let flow = Arc::new(MxlFlow::new(&mxl_engine.shared_memory_base_folder(), &mxl_engine.domain_id(), &flow_id, &label, RATE, 2, RATE as usize * RING_SECONDS, 256, "rack"));
     wbs_mxl::register_flow(flow.clone());
     stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running = true;
     let mut fifo = Fifo::with_frame(2, RATE, configuration.jitter_milliseconds, configuration.codec.frame());
@@ -640,7 +640,7 @@ fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: 
         let pcm = core.pull();
         if !pcm.is_empty() {
             let channels = planar(&pcm);
-            peaks_f64(&channels, &mut peak);
+            peaks_of_double_samples(&channels, &mut peak);
             fifo.push(&channels);
             last = Some(Instant::now());
         }
@@ -657,7 +657,7 @@ fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: 
         if live {
             writing = true;
             let media_time = media_now(RATE);
-            let due = writer.due(media_time, RATE).min(MAX_BLOCK);
+            let due = writer.due(media_time, RATE).min(MAXIMUM_BLOCK);
             if due >= STEP {
                 let channels = fifo.take(due);
                 writer.write_at(&flow, media_time, &channels);

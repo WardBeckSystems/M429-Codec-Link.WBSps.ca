@@ -92,7 +92,7 @@ impl Sink {
     pub(crate) fn udp(host: &str, port: u16, ttl: u32) -> Result<Sink, String> {
         let to = resolve(host, port)?;
         let multicast = matches!(to.ip(), IpAddr::V4(address) if address.is_multicast());
-        let bind = if multicast { wbs_net::host_v4() } else { Ipv4Addr::UNSPECIFIED };
+        let bind = if multicast { wbs_net::host_ip_version_4() } else { Ipv4Addr::UNSPECIFIED };
         let socket = UdpSocket::bind((bind, 0)).map_err(|error| format!("UDP: {error}"))?;
         if multicast {
             let _ = socket.set_multicast_ttl_v4(ttl);
@@ -160,7 +160,7 @@ pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: Sender<(Vec<u8
         if let Some(refusal) = wbs_net::refused() {
             return Err(format!("join {group_address}: {refusal}"));
         }
-        socket.join_multicast_v4(&group_address, &wbs_net::host_v4()).map_err(|error| format!("join {group_address}: {error}"))?;
+        socket.join_multicast_v4(&group_address, &wbs_net::host_ip_version_4()).map_err(|error| format!("join {group_address}: {error}"))?;
     }
     socket.set_read_timeout(Some(Duration::from_millis(100))).ok();
     wbs_common::spawn_named("codec-udp-rx", move || {
