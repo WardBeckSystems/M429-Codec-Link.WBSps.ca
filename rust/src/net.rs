@@ -140,13 +140,14 @@ impl Sink {
     }
 }
 
-/// Gives the address that the receiver binds: 127.0.0.1 in the profile Local only, else every interface.
-/// Why: Local only hears no other computer (Ward-Beck-Audio-Tap#115).
-fn receive_address(loopback_only: bool) -> Ipv4Addr {
-    if loopback_only {
-        Ipv4Addr::LOCALHOST
-    } else {
-        Ipv4Addr::UNSPECIFIED
+/// Gives the address that the receiver binds: 127.0.0.1 in the profile Local only, else the multicast group, else every
+/// interface. Why: Local only hears no other computer (Ward-Beck-Audio-Tap#115). A socket on the group takes no packet
+/// that somebody sends straight to the port, and none of another group. Windows cannot bind a group.
+fn receive_address(loopback_only: bool, group: Option<Ipv4Addr>) -> Ipv4Addr {
+    match group {
+        _ if loopback_only => Ipv4Addr::LOCALHOST,
+        Some(group_address) if cfg!(unix) => group_address,
+        _ => Ipv4Addr::UNSPECIFIED,
     }
 }
 
@@ -163,7 +164,7 @@ fn hand_over(out: &SyncSender<(Vec<u8>, Instant)>, packet: &[u8]) -> bool {
 /// Receives RTP on `port` (and joins `group` when it is a multicast address) until `stop`; each packet goes to
 /// `out` with its arrival time. Why: link.rs reads them on its own thread, and the socket never blocks the stop.
 pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: SyncSender<(Vec<u8>, Instant)>, stop: Arc<AtomicBool>) -> Result<(), String> {
-    let bind = receive_address(wbs_common::profile::gates().loopback_only);
+    let bind = receive_address(wbs_common::profile::gates().loopback_only, group);
     let socket = UdpSocket::bind((bind, port)).map_err(|error| format!("UDP port {port}: {error}"))?;
     if let Some(group_address) = group {
         // the gate of each multicast join of the Tap: Local only joins nothing
@@ -254,8 +255,12 @@ mod tests {
 
     #[test]
     fn local_only_receives_on_this_computer_only() {
-        assert_eq!(receive_address(true), Ipv4Addr::LOCALHOST);
-        assert_eq!(receive_address(false), Ipv4Addr::UNSPECIFIED);
+        let group = Ipv4Addr::new(239, 1, 2, 3);
+        assert_eq!(receive_address(true, None), Ipv4Addr::LOCALHOST);
+        assert_eq!(receive_address(true, Some(group)), Ipv4Addr::LOCALHOST);
+        assert_eq!(receive_address(false, None), Ipv4Addr::UNSPECIFIED);
+        // a packet sent straight to the port is not of the group
+        assert_eq!(receive_address(false, Some(group)), if cfg!(unix) { group } else { Ipv4Addr::UNSPECIFIED });
     }
 
     #[test]
