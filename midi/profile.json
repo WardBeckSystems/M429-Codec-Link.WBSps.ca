@@ -30,7 +30,9 @@
       "resources": [
         "ResourceList",
         "DeviceInfo",
-        "State",
+        "X-State",
+        "X-ParameterList",
+        "X-Blocks",
         "X-Blocks"
       ],
       "parameters": [],
