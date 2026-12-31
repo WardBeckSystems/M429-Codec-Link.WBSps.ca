@@ -6,92 +6,97 @@
    "unit": "api",
    "status": "skipped",
    "why": "--no-api",
-   "date": "2026-12-28T10:03:38Z",
-   "fingerprint": "9c4332de6481b0f0ce73060900f5f703d52f0a5d90f441b4448f30679f27c108",
-   "shellCommit": "79035fb45620088712e332b8bd3c509efa43c865",
-   "moduleCommit": "2beb9dfef5e325a6c7dbf79d52490672448e8954",
+   "date": "2026-12-31T23:24:32Z",
+   "fingerprint": "09552820e5a9c248489ae1ed60012ab0e91d0807999b01e595cf601026eab063",
+   "shellCommit": "882f8b48904169ebe51fdf0a8711e92c3fc41209",
+   "moduleCommit": "8bdb5976afdcb5aa97294ba67d6f8961a08f01c8",
    "tools": {
     "node": "24.11",
     "chrome": "159",
     "vite": "8.3.8"
    },
-   "dependencies": "606e0f6ac9c6"
+   "dependencies": "525053ff09a1"
   },
   "checks": {
    "format": 1,
    "unit": "checks",
    "status": "skipped",
    "why": "none listed",
-   "date": "2026-12-28T10:03:38Z",
-   "fingerprint": "9c4332de6481b0f0ce73060900f5f703d52f0a5d90f441b4448f30679f27c108",
-   "shellCommit": "79035fb45620088712e332b8bd3c509efa43c865",
-   "moduleCommit": "2beb9dfef5e325a6c7dbf79d52490672448e8954",
+   "date": "2026-12-31T23:42:02Z",
+   "fingerprint": "09552820e5a9c248489ae1ed60012ab0e91d0807999b01e595cf601026eab063",
+   "shellCommit": "882f8b48904169ebe51fdf0a8711e92c3fc41209",
+   "moduleCommit": "8bdb5976afdcb5aa97294ba67d6f8961a08f01c8",
    "tools": {
     "node": "24.11",
     "chrome": "159",
     "vite": "8.3.8"
    },
-   "dependencies": "606e0f6ac9c6"
+   "dependencies": "525053ff09a1"
   },
   "golden": {
    "format": 1,
    "unit": "golden",
    "status": "pass",
    "why": "1 view(s) as stored",
-   "date": "2026-12-28T10:03:38Z",
-   "fingerprint": "9c4332de6481b0f0ce73060900f5f703d52f0a5d90f441b4448f30679f27c108",
-   "shellCommit": "79035fb45620088712e332b8bd3c509efa43c865",
-   "moduleCommit": "2beb9dfef5e325a6c7dbf79d52490672448e8954",
+   "date": "2026-12-31T23:42:02Z",
+   "fingerprint": "09552820e5a9c248489ae1ed60012ab0e91d0807999b01e595cf601026eab063",
+   "shellCommit": "882f8b48904169ebe51fdf0a8711e92c3fc41209",
+   "moduleCommit": "8bdb5976afdcb5aa97294ba67d6f8961a08f01c8",
    "tools": {
     "node": "24.11",
     "chrome": "159",
     "vite": "8.3.8"
    },
-   "dependencies": "606e0f6ac9c6"
+   "dependencies": "525053ff09a1"
   },
   "links": {
    "format": 1,
    "unit": "links",
    "status": "pass",
-   "why": "4 pages, 22 links, external skipped",
-   "date": "2026-12-28T10:03:38Z",
-   "fingerprint": "9c4332de6481b0f0ce73060900f5f703d52f0a5d90f441b4448f30679f27c108",
-   "shellCommit": "79035fb45620088712e332b8bd3c509efa43c865",
-   "moduleCommit": "2beb9dfef5e325a6c7dbf79d52490672448e8954",
+   "why": "5 pages (built-in check: relative paths; no anchors, no outside hosts)",
+   "date": "2026-12-31T23:42:02Z",
+   "fingerprint": "09552820e5a9c248489ae1ed60012ab0e91d0807999b01e595cf601026eab063",
+   "shellCommit": "882f8b48904169ebe51fdf0a8711e92c3fc41209",
+   "moduleCommit": "8bdb5976afdcb5aa97294ba67d6f8961a08f01c8",
    "tools": {
     "node": "24.11",
     "chrome": "159",
     "vite": "8.3.8"
    },
-   "dependencies": "606e0f6ac9c6"
+   "dependencies": "525053ff09a1"
   },
   "rust": {
    "format": 1,
    "unit": "rust",
    "status": "skipped",
    "why": "--no-rust",
-   "date": "2026-12-28T10:03:38Z",
-   "fingerprint": "9c4332de6481b0f0ce73060900f5f703d52f0a5d90f441b4448f30679f27c108",
-   "shellCommit": "79035fb45620088712e332b8bd3c509efa43c865",
-   "moduleCommit": "2beb9dfef5e325a6c7dbf79d52490672448e8954",
+   "date": "2026-12-31T23:24:32Z",
+   "fingerprint": "09552820e5a9c248489ae1ed60012ab0e91d0807999b01e595cf601026eab063",
+   "shellCommit": "882f8b48904169ebe51fdf0a8711e92c3fc41209",
+   "moduleCommit": "8bdb5976afdcb5aa97294ba67d6f8961a08f01c8",
    "tools": {
     "node": "24.11",
     "chrome": "159",
     "vite": "8.3.8"
    },
-   "dependencies": "606e0f6ac9c6"
+   "dependencies": "525053ff09a1"
   }
  },
  "sets": {
-  "606e0f6ac9c6": [
+  "525053ff09a1": [
+   "SUB MODULE - Codec-Link.WBSps.ca/.github/complexity-baseline.json",
+   "SUB MODULE - Codec-Link.WBSps.ca/.github/workflows/complexity.yml",
    "SUB MODULE - Codec-Link.WBSps.ca/.github/workflows/test.yml",
+   "SUB MODULE - Codec-Link.WBSps.ca/BLOCKS.md",
    "SUB MODULE - Codec-Link.WBSps.ca/LICENSE",
    "SUB MODULE - Codec-Link.WBSps.ca/NOTICE",
    "SUB MODULE - Codec-Link.WBSps.ca/README.md",
    "SUB MODULE - Codec-Link.WBSps.ca/TEST.md",
+   "SUB MODULE - Codec-Link.WBSps.ca/blocks.json",
    "SUB MODULE - Codec-Link.WBSps.ca/docs/bucket.png",
    "SUB MODULE - Codec-Link.WBSps.ca/docs/front.png",
    "SUB MODULE - Codec-Link.WBSps.ca/docs/pcb.png",
+   "SUB MODULE - Codec-Link.WBSps.ca/manual.json",
    "SUB MODULE - Codec-Link.WBSps.ca/midi/README.md",
    "SUB MODULE - Codec-Link.WBSps.ca/midi/profile.json",
    "SUB MODULE - Codec-Link.WBSps.ca/module-interface.json",
@@ -105,6 +110,7 @@
    "SUB MODULE - Codec-Link.WBSps.ca/rust/src/gstreamer.rs",
    "SUB MODULE - Codec-Link.WBSps.ca/rust/src/lib.rs",
    "SUB MODULE - Codec-Link.WBSps.ca/rust/src/link.rs",
+   "SUB MODULE - Codec-Link.WBSps.ca/rust/src/link_tests.rs",
    "SUB MODULE - Codec-Link.WBSps.ca/rust/src/loopback_tests.rs",
    "SUB MODULE - Codec-Link.WBSps.ca/rust/src/net.rs",
    "SUB MODULE - Codec-Link.WBSps.ca/rust/src/opus.rs",
