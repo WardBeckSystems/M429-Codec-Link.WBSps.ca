@@ -78,6 +78,8 @@ pub(crate) fn source_request(host: &str, mount: &str, password: &str, mime: &str
 /// Where a sending link sends. Why: link.rs writes each packet (RTP) or chunk (HTTP) to it.
 pub(crate) enum Sink {
     Udp(UdpSocket, SocketAddr),
+    /// a multicast group, behind the send gate of the Tap (nothing goes out by a local only adapter, such as Wi-Fi)
+    Group(wbs_net::GatedSocket, SocketAddr),
     Http(Box<dyn Connection>),
 }
 
@@ -96,6 +98,7 @@ impl Sink {
         let socket = UdpSocket::bind((bind, 0)).map_err(|error| format!("UDP: {error}"))?;
         if multicast {
             let _ = socket.set_multicast_ttl_v4(ttl);
+            return Ok(Sink::Group(wbs_net::GatedSocket::bound_to(socket.into(), bind), to));
         }
         Ok(Sink::Udp(socket, to))
     }
@@ -135,6 +138,7 @@ impl Sink {
     pub(crate) fn send(&mut self, packet: &[u8]) -> Result<(), String> {
         match self {
             Sink::Udp(socket, to) => socket.send_to(packet, *to).map(|_| ()).map_err(|error| error.to_string()),
+            Sink::Group(socket, to) => socket.send_to(packet, *to).map(|_| ()).map_err(|error| error.to_string()),
             Sink::Http(stream) => stream.write_all(packet).and_then(|()| stream.flush()).map_err(|error| error.to_string()),
         }
     }
@@ -156,11 +160,12 @@ pub(crate) fn udp_source(port: u16, group: Option<Ipv4Addr>, out: Sender<(Vec<u8
     let bind = receive_address(wbs_common::profile::gates().loopback_only);
     let socket = UdpSocket::bind((bind, port)).map_err(|error| format!("UDP port {port}: {error}"))?;
     if let Some(group_address) = group {
-        // the gate of each multicast join of the Tap: Local only joins nothing
-        if let Some(refusal) = wbs_net::refused() {
+        // the gate of each multicast join of the Tap: Local only joins nothing, and nothing joins on a local only adapter
+        let host = wbs_net::host_ip_version_4();
+        if let Some(refusal) = wbs_net::refuse_join_on_address(group_address, host) {
             return Err(format!("join {group_address}: {refusal}"));
         }
-        socket.join_multicast_v4(&group_address, &wbs_net::host_ip_version_4()).map_err(|error| format!("join {group_address}: {error}"))?;
+        socket.join_multicast_v4(&group_address, &host).map_err(|error| format!("join {group_address}: {error}"))?;
     }
     socket.set_read_timeout(Some(Duration::from_millis(100))).ok();
     wbs_common::spawn_named("codec-udp-rx", move || {
