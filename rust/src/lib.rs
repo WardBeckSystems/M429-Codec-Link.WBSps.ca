@@ -576,4 +576,17 @@ mod tests {
         assert_eq!(reply["links"][0]["rx"]["flow"], "wbs-codec-rx-1");
         assert!(post(&object_of(r#"{"link": 0}"#)).is_err());
     }
+
+    /// Link 10 only, both sides off: nothing is sent and no thread starts. A test keeps its settings file in a folder of
+    /// its own (wbs_log), so the file of a running Tap is not touched.
+    #[test]
+    fn a_post_is_applied_saved_and_answered() {
+        let body = object_of(r#"{"link": 10, "name": "studio", "tx": {"host": "codec.example", "password": "test-only"}}"#);
+        let reply = post(&body).unwrap();
+        let link = &reply["links"][LINKS - 1];
+        assert_eq!((link["name"].as_str(), link["tx"]["host"].as_str()), (Some("STUDIO"), Some("codec.example")));
+        assert!(link["tx"].get("password").is_none());
+        let saved = store::load(LINKS);
+        assert_eq!((saved[LINKS - 1].name.as_str(), saved[LINKS - 1].transmit.password.as_str()), ("STUDIO", "test-only"));
+    }
 }
