@@ -93,6 +93,11 @@ pub(crate) fn start() {
     sync(&mut lock());
 }
 
+/// Gives a copy of the numbers of one side. Why: the thread of the link waits for this lock, so it is held for the copy only.
+fn copy_of(stats: &Mutex<Stats>) -> Stats {
+    stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
 /// Gives GET /api/codec. Why: the M429 face draws each link from it.
 pub fn status() -> Value {
     let all = lock();
@@ -106,8 +111,8 @@ pub fn status() -> Value {
             reply["tx"].as_object_mut().map(|transmit_object| transmit_object.remove("password"));
             reply["tx"]["has_password"] = json!(has_password);
             reply["rx"]["flow"] = json!(link::receive_flow(link_index + 1));
-            reply["tx"]["stats"] = link::stats_json(&link.transmit_stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-            reply["rx"]["stats"] = link::stats_json(&link.receive_stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+            reply["tx"]["stats"] = link::stats_json(&copy_of(&link.transmit_stats));
+            reply["rx"]["stats"] = link::stats_json(&copy_of(&link.receive_stats));
             reply
         })
         .collect();
