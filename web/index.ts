@@ -202,16 +202,16 @@ export class CodecView {
     const at = (selector: string) => target.closest<HTMLElement>(selector);
     if (at('[data-cdc-send]')) { codec.set({ link: linkNumber, tx: { on: !link.tx.on } }); return; }
     if (at('[data-cdc-receive]')) { codec.set({ link: linkNumber, rx: { on: !link.rx.on } }); return; }
-    if (at('[data-cdc-name]')) { openDotKeyboard({ title: `M429 LINK ${linkNumber} NAME`, value: link.name, max: 8, done: (value) => codec.set({ link: linkNumber, name: value }) }); return; }
+    if (at('[data-cdc-name]')) { openDotKeyboard({ title: `M429 LINK ${linkNumber} NAME`, value: link.name, maximum: 8, done: (value) => codec.set({ link: linkNumber, name: value }) }); return; }
     if (at('[data-cdc-to]')) {
-      openDotKeyboard({ title: `LINK ${linkNumber} TO: HOST:PORT OR HTTPS://HOST:PORT/MOUNT`, value: toText(link).toUpperCase(), max: 64, done: (typed) => {
+      openDotKeyboard({ title: `LINK ${linkNumber} TO: HOST:PORT OR HTTPS://HOST:PORT/MOUNT`, value: toText(link).toUpperCase(), maximum: 64, done: (typed) => {
         const transmit = parseTo(typed);
         if (transmit) codec.set({ link: linkNumber, tx: transmit }); else { codec.refused[linkNumber] = `TO: ${typed} is not HOST:PORT or HTTPS://HOST:PORT/MOUNT`; this.render(); }
       } });
       return;
     }
     if (at('[data-cdc-from]')) {
-      openDotKeyboard({ title: `LINK ${linkNumber} FROM: PORT, GROUP:PORT OR HTTP://…`, value: fromText(link), max: 96, done: (typed) => {
+      openDotKeyboard({ title: `LINK ${linkNumber} FROM: PORT, GROUP:PORT OR HTTP://…`, value: fromText(link), maximum: 96, done: (typed) => {
         const receive = parseFrom(typed);
         if (receive) codec.set({ link: linkNumber, rx: receive });
       } });
