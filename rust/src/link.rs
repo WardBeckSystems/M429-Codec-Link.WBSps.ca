@@ -13,7 +13,7 @@ use crate::rtp::{self, Deframer, Got, Track};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -576,12 +576,15 @@ pub(crate) fn start_receive(link_number: usize, configuration: ReceiveConfigurat
     Run { stop, thread: Some(thread) }
 }
 
+/// The most packets that one pass of the receive thread decodes.
+const MOST_EACH_PASS: usize = 64;
+
 /// The receive thread: the network's packets into the codec, the samples into the jitter buffer, and each 5 milliseconds the
 /// due samples on the TAI (International Atomic Time) clock into `wbs-codec-rx-<n>`.
 ///
 /// Why: the flow moves on the Tap's clock whatever the network does; a gap shows as a slip, never as a stall.
 fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: String, stats: Arc<Mutex<Stats>>, stop: Arc<AtomicBool>) {
-    let (packet_sender, packet_receiver) = channel::<(Vec<u8>, Instant)>();
+    let (packet_sender, packet_receiver) = sync_channel::<(Vec<u8>, Instant)>(net::MOST_WAITING);
     let network_error = Arc::new(Mutex::new(String::new()));
     let net_stop = Arc::new(AtomicBool::new(false));
     let opened = match configuration.transport {
@@ -626,7 +629,9 @@ fn receive_loop(link_number: usize, configuration: ReceiveConfiguration, label: 
                 if let Err(error) = core.push(&packet, at) {
                     failure = error;
                 }
-                for (packet, at) in packet_receiver.try_iter() {
+                // Some packets each pass. Why: with a sender faster than the decoder, a pass with no limit never ended, and the
+                // link could not be stopped.
+                for (packet, at) in packet_receiver.try_iter().take(MOST_EACH_PASS) {
                     bytes += packet.len() as u64;
                     got += 1;
                     if let Err(error) = core.push(&packet, at) {

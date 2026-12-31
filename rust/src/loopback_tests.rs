@@ -181,7 +181,7 @@ fn an_http_stream_plays() {
             }
         }
     });
-    let (output_sender, output_receiver) = mpsc::channel();
+    let (output_sender, output_receiver) = mpsc::sync_channel(crate::net::MOST_WAITING);
     let stop = Arc::new(AtomicBool::new(false));
     crate::net::http_source(url, output_sender, stop.clone(), Arc::new(Mutex::new(String::new())));
     let mut receive_core = ReceiveCore::new(Codec::Mp3, Transport::Http, "test HTTP RX").unwrap();

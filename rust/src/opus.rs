@@ -54,6 +54,12 @@ impl OpusTransmitter {
     }
 }
 
+/// A packet that is this much earlier than expected (samples: one second) is of a new stream, not a late one.
+///
+/// Why: a codec that starts again takes a new, random clock. Its packets were dropped as late ones until the new clock
+/// reached the old one, up to 12 hours.
+const NEW_STREAM: i32 = 48_000;
+
 /// The native Opus receiver of a link: RTP payloads in time order in, stereo PCM out, gaps concealed.
 ///
 /// Why: a gap in the RTP time is a lost packet. libopus fills it from the next packet's FEC (the last 20 milliseconds) and its
@@ -74,13 +80,17 @@ impl OpusReceiver {
     }
 
     /// Decodes the payload at RTP time `timestamp`, after the concealment of a gap before it (up to 1 s). Gives
-    /// interleaved stereo. A packet before the time expected gives nothing.
+    /// interleaved stereo. A packet before the time expected gives nothing, unless it is of a new stream (`NEW_STREAM`).
     ///
     /// Why: link.rs gives each packet that the tracker passes (rtp.rs, no repeats for Opus).
     pub(crate) fn packet(&mut self, timestamp: u32, data: &[u8]) -> Vec<f32> {
         let mut pcm = Vec::new();
         if let Some(expected) = self.next {
-            let gap = timestamp.wrapping_sub(expected) as i32;
+            let mut gap = timestamp.wrapping_sub(expected) as i32;
+            if gap < -NEW_STREAM {
+                // The far codec started again: its clock is another one. Nothing was lost.
+                gap = 0;
+            }
             if gap < 0 {
                 return pcm;
             }
@@ -137,5 +147,10 @@ mod tests {
         assert_eq!(decoded_samples, 6 * FRAME, "frame 3 was filled");
         assert_eq!(receiver.concealed, FRAME as u64);
         assert!(receiver.packet(headers[1].timestamp, headers[1].payload).is_empty(), "a late packet gives nothing");
+        // The far codec starts again, with a clock far behind the old one.
+        let again = headers[0].timestamp.wrapping_sub(1 << 30);
+        assert_eq!(receiver.packet(again, headers[0].payload).len() / 2, FRAME);
+        assert_eq!(receiver.packet(again.wrapping_add(FRAME as u32), headers[1].payload).len() / 2, FRAME);
+        assert_eq!(receiver.concealed, FRAME as u64, "nothing was lost");
     }
 }
