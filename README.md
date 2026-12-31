@@ -61,6 +61,83 @@ Each link has two sides:
   decoded and goes through a jitter buffer. It is then written on the Tap's clock into the flow **`wbs-codec-rx-<n>`**
   (48 kHz, 2 channels), for the router.
 
+## Manual
+
+<!-- made:manual -->
+The same manual is in the console: put the pointer on the module and press **?**.
+
+### M429 Codec Link Module
+
+#### What it is for
+
+The M429 sends sound to a far place over the internet or a private network, and takes the sound that comes back. Use it for a remote studio, a reporter or a web stream.
+
+#### How it works
+
+A codec makes the sound small enough for the network. SEND and RECEIVE are separate, so you can use only one of them. The far end can be another codec on RTP (Real-time Transport Protocol) or a streaming server on HTTP. A buffer, called jitter, keeps the sound steady when the network is not. There are ten links.
+
+#### On the face
+
+| No. | Control | What it does |
+|---|---|---|
+| 1 | **Name** | Shows your label for the link, 8 characters at most. Click it to write. |
+| 2 | **SEND input** | Shows the flow that goes out. Click it to pick a flow of 48 kHz. |
+| 3 | **TO** | Holds the far address. HOST:PORT sends RTP. An HTTP or HTTPS address with a mount sends to a streaming server. It starts at NOT SET. |
+| 4 | **SEND format** | Shows the codec and the bit rate. It starts at OPUS 128 kb/s. The list also has MP3, AAC and AC3. |
+| 5 | **SEND lamp** | Is green while the link sends. |
+| 6 | **SEND** | Turns the send side on or off. |
+| 7 | **FROM** | Holds where the sound comes in: your port, a group and port, or an HTTP address. The ten links start at 5200, 5202 and so on. |
+| 8 | **RECEIVE format** | Shows the codec that you expect and the JITTER buffer, from 20 to 1000 ms. JITTER starts at 60 ms. |
+| 9 | **RECEIVE lamp** | Is green while sound arrives. |
+| 10 | **RECEIVE** | Turns the receive side on or off. |
+| 11 | **Level bars** | Show the pair that you send and the pair that you receive. |
+| 12 | **OUT** | Shows the flow LINK and its number. It is green with sound. SLIP counts late sound and LOSS shows the lost part in percent. |
+
+#### How to connect two studios
+
+1. Agree with the far studio on the codec and the ports.
+2. Click the SEND input and pick your program.
+3. Click TO and type the far address and port, for example 10.0.0.5:5004.
+4. Pick the same codec as the far studio at SEND format.
+5. Push SEND.
+6. Type your own port at FROM.
+7. Push RECEIVE.
+
+**Result:** The two lamps are green, and LINK is green at OUT when the far studio speaks.
+
+#### How to send a stream to a web radio server
+
+1. Click the SEND input and pick the program.
+2. Click TO.
+3. Type the address as HTTPS://source:password@host:port/mount.
+4. Pick MP3 or AAC at SEND format.
+5. Push SEND.
+
+**Result:** The lamp is green and the server has the stream.
+
+#### How to make a bad network sound better
+
+1. Look at LOSS and SLIP at OUT.
+2. Click RECEIVE format.
+3. Pick a longer JITTER, for example 200 ms.
+4. Listen for one minute.
+
+**Result:** SLIP goes up less often. The delay is longer.
+
+#### If something is wrong
+
+| What you see or hear | Why | What to do |
+|---|---|---|
+| SEND is lit, but the far end hears nothing. | The address or the port is wrong, or a firewall stops the sound. | Compare the port on the two sides. Ask the network engineer to open it. |
+| The screen shows NO GSTREAMER. | MP3, AAC, AC3 and HTTP need the program GStreamer. | Install GStreamer, or use OPUS over RTP. |
+| RECEIVE is lit, but its lamp is not green. | No sound arrives at your port, or the codec is different. | Ask the far end to send to your address and to use the codec that you expect. |
+| A screen shows NO TAP. | The Audio Tap does not run on this computer. | Start the Ward-Beck Audio Tap. |
+
+#### Good to know
+
+- Do not show a TO address with a password to other people.
+<!-- /made:manual -->
+
 ## Front
 
 <!-- made:front -->

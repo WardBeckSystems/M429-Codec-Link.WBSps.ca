@@ -1,0 +1,159 @@
+{
+  "modules": [
+    {
+      "model": "M429",
+      "name": "Codec Link Module",
+      "purpose": "The M429 sends sound to a far place over the internet or a private network, and takes the sound that comes back. Use it for a remote studio, a reporter or a web stream.",
+      "works": "A codec makes the sound small enough for the network. SEND and RECEIVE are separate, so you can use only one of them. The far end can be another codec on RTP (Real-time Transport Protocol) or a streaming server on HTTP. A buffer, called jitter, keeps the sound steady when the network is not. There are ten links.",
+      "controls": [
+        {
+          "name": "Name",
+          "does": "Shows your label for the link, 8 characters at most. Click it to write.",
+          "match": [
+            "[data-cdc-name]"
+          ]
+        },
+        {
+          "name": "SEND input",
+          "does": "Shows the flow that goes out. Click it to pick a flow of 48 kHz.",
+          "match": [
+            "[data-cdc-src]"
+          ]
+        },
+        {
+          "name": "TO",
+          "does": "Holds the far address. HOST:PORT sends RTP. An HTTP or HTTPS address with a mount sends to a streaming server. It starts at NOT SET.",
+          "match": [
+            "[data-cdc-to]"
+          ]
+        },
+        {
+          "name": "SEND format",
+          "does": "Shows the codec and the bit rate. It starts at OPUS 128 kb/s. The list also has MP3, AAC and AC3.",
+          "match": [
+            "[data-cdc-fmt]"
+          ]
+        },
+        {
+          "name": "SEND lamp",
+          "does": "Is green while the link sends.",
+          "match": [
+            "[title^=\"SEND\"]",
+            ".cdc-lamp"
+          ]
+        },
+        {
+          "name": "SEND",
+          "does": "Turns the send side on or off.",
+          "match": [
+            "[data-cdc-send]"
+          ]
+        },
+        {
+          "name": "FROM",
+          "does": "Holds where the sound comes in: your port, a group and port, or an HTTP address. The ten links start at 5200, 5202 and so on.",
+          "match": [
+            "[data-cdc-from]"
+          ]
+        },
+        {
+          "name": "RECEIVE format",
+          "does": "Shows the codec that you expect and the JITTER buffer, from 20 to 1000 ms. JITTER starts at 60 ms.",
+          "match": [
+            "[data-cdc-rxfmt]"
+          ]
+        },
+        {
+          "name": "RECEIVE lamp",
+          "does": "Is green while sound arrives.",
+          "match": [
+            "[title^=\"RECEIVE:\"]",
+            ".cdc-lamp ~ .cdc-lamp"
+          ]
+        },
+        {
+          "name": "RECEIVE",
+          "does": "Turns the receive side on or off.",
+          "match": [
+            "[data-cdc-receive]"
+          ]
+        },
+        {
+          "name": "Level bars",
+          "does": "Show the pair that you send and the pair that you receive.",
+          "match": [
+            ".cdc-meter"
+          ]
+        },
+        {
+          "name": "OUT",
+          "does": "Shows the flow LINK and its number. It is green with sound. SLIP counts late sound and LOSS shows the lost part in percent.",
+          "match": [
+            "[data-title=\"OUT\"]"
+          ]
+        }
+      ],
+      "tasks": [
+        {
+          "title": "connect two studios",
+          "steps": [
+            "Agree with the far studio on the codec and the ports.",
+            "Click the SEND input and pick your program.",
+            "Click TO and type the far address and port, for example 10.0.0.5:5004.",
+            "Pick the same codec as the far studio at SEND format.",
+            "Push SEND.",
+            "Type your own port at FROM.",
+            "Push RECEIVE."
+          ],
+          "result": "The two lamps are green, and LINK is green at OUT when the far studio speaks."
+        },
+        {
+          "title": "send a stream to a web radio server",
+          "steps": [
+            "Click the SEND input and pick the program.",
+            "Click TO.",
+            "Type the address as HTTPS://source:password@host:port/mount.",
+            "Pick MP3 or AAC at SEND format.",
+            "Push SEND."
+          ],
+          "result": "The lamp is green and the server has the stream."
+        },
+        {
+          "title": "make a bad network sound better",
+          "steps": [
+            "Look at LOSS and SLIP at OUT.",
+            "Click RECEIVE format.",
+            "Pick a longer JITTER, for example 200 ms.",
+            "Listen for one minute."
+          ],
+          "result": "SLIP goes up less often. The delay is longer."
+        }
+      ],
+      "faults": [
+        {
+          "sign": "SEND is lit, but the far end hears nothing.",
+          "cause": "The address or the port is wrong, or a firewall stops the sound.",
+          "remedy": "Compare the port on the two sides. Ask the network engineer to open it."
+        },
+        {
+          "sign": "The screen shows NO GSTREAMER.",
+          "cause": "MP3, AAC, AC3 and HTTP need the program GStreamer.",
+          "remedy": "Install GStreamer, or use OPUS over RTP."
+        },
+        {
+          "sign": "RECEIVE is lit, but its lamp is not green.",
+          "cause": "No sound arrives at your port, or the codec is different.",
+          "remedy": "Ask the far end to send to your address and to use the codec that you expect."
+        },
+        {
+          "sign": "A screen shows NO TAP.",
+          "cause": "The Audio Tap does not run on this computer.",
+          "remedy": "Start the Ward-Beck Audio Tap."
+        }
+      ],
+      "notes": [
+        "Do not show a TO address with a password to other people."
+      ]
+    }
+  ]
+}
