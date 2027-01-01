@@ -27,6 +27,7 @@ import { dotName, twoLines, setDotAlarm } from '../../src/views/xtm/lib/dot-name
 import { openDotMenu, dotMenuOpenFrom, closeDotMenu, type DotChoice } from '../../src/views/xtm/lib/dot-select';
 import { openDotKeyboard } from '../../src/views/xtm/lib/dot-keyboard';
 import { racks } from '../../src/audio/engine/racks';
+import { heldPick, pickWindow } from '../../src/modules/flow-options';
 import { Pod22Rack8 } from '../../src/meters/pod22';
 import { codec, type Link, type LinkChange, type CodecName } from './codec';
 import './codec.css';
@@ -109,7 +110,8 @@ function linkHtml(link: Link): string {
   const on = codec.online;
   const idle = on ? '' : ' ir-idle';
   const transmit = link.tx, receive = link.rx, transmitStats = transmit.stats, receiveStats = receive.stats;
-  const inName = !on ? 'NO TAP' : transmit.src ? (racks.flows.find((flow) => flow.id === transmit.src)?.label || transmit.src) : 'NO INPUT';
+  // A flow that is gone stays picked: its name and GONE, never its id (src/modules/flow-options.ts, XTM (Ward-Beck XTM console) issue 444).
+  const inName = !on ? 'NO TAP' : transmit.src ? pickWindow(transmit.src, '', COLUMNS, 1).text : 'NO INPUT';
   const to = toText(link) || 'NOT SET';
   const formatText = `${transmit.codec.toUpperCase()} ${transmit.kbps}${transmit.codec === 'ac3' ? ` ${transmit.dialmode === 'agile' ? 'AG' : transmit.preset ? `P${transmit.preset}` : 'DN'}${transmit.stats.dialnorm_now ?? (transmit.preset ? transmit.presets?.['ABCD'.indexOf(transmit.preset)] : transmit.dialnorm)}` : ''}`;
   const [transmitLamp, transmitTip] = lamp(transmit.on, transmitStats.live, codec.refused[link.n] || transmitStats.error, 'SEND');
@@ -157,6 +159,7 @@ export class CodecView {
   /** Connects the view to the state, starts the polls while the view shows and draws the rack. */
   build(): this {
     codec.onChange(() => this.render());
+    racks.onChange(() => this.render()); // a flow that goes or returns: GONE, or its name again
     codec.onLevels(() => this.levels());
     codec.watch(this.element);
     racks.watch(this.element); // The INPUT list needs the MXL (Media eXchange Layer) flows.
@@ -223,7 +226,7 @@ export class CodecView {
       const choices: DotChoice[] = [{ value: '', label: 'NO INPUT' }, ...racks.flows
         .filter((flow) => !flow.id.startsWith('wbs-codec-rx') && flow.rate === 48000)
         .map((flow) => ({ value: flow.id, label: `${flow.label || flow.id}${flow.channels ? ` (${flow.channels})` : ''}`, title: flow.id }))];
-      this.menu(mouseEvent, sourceKey, choices, link.tx.src, (flowId) => codec.set({ link: linkNumber, tx: { src: flowId } }), `LINK ${linkNumber} input`);
+      this.menu(mouseEvent, sourceKey, heldPick('codec-link', choices, link.tx.src, ''), link.tx.src, (flowId) => codec.set({ link: linkNumber, tx: { src: flowId } }), `LINK ${linkNumber} input`);
       return;
     }
     const formatKey = at('[data-cdc-fmt]');
