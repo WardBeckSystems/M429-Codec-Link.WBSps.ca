@@ -227,8 +227,8 @@ The Tap answers on `http://localhost:8467`. The answers below are from a Tap wit
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /api/codec` | | `{model, links: [{n, name, tx: {on, src, codec, transport, kbps, host, tls, port, mount, has_password, ttl, dialnorm, dialmode, presets, preset, stats}, rx: {on, codec, transport, port, group, url, jitter_ms, flow, stats}}], kbps, gstreamer: {launch, missing}}`. `stats`: `{running, live, error, packets, kbps_now, lost, late, loss, net_jitter_ms, buffer_ms, slips, concealed, dbfs, dialnorm_now}`. The password is never given. |
-| `POST /api/codec` | `{"link": n, "name"?, "tx"?: {…}, "rx"?: {…}}`, any of the fields above (`tx.password` too) | The new GET answer. A side whose settings changed starts again. A bad field gives 400 `{"error"}` and changes nothing. Saved in `codec.json` beside the Tap log. |
+| `GET /api/codec` | | `{model, links: [{n, name, tx: {on, src, codec, transport, kbps, host, tls, port, mount, has_password, ttl, dialnorm, dialmode, presets, preset, stats}, rx: {on, codec, transport, port, group, url, jitter_ms, flow, stats}}], kbps, gstreamer: {launch, missing}}`. `stats`: `{running, live, error, packets, kbps_now, lost, late, loss, net_jitter_ms, buffer_ms, slips, concealed, dbfs, dialnorm_now}`. The password is never given. `rx.url` comes without its login and its query (a stream key); `rx.has_login` says that the saved address has one. |
+| `POST /api/codec` | `{"link": n, "name"?, "tx"?: {…}, "rx"?: {…}}`, any of the fields above (`tx.password` too) | The new GET answer. A side whose settings changed starts again. An `rx.url` that is the text of the GET answer changes nothing, so a saved login stays; send an empty `rx.url` first to take a login out. A bad field gives 400 `{"error"}` and changes nothing. Saved in `codec.json` beside the Tap log. |
 
 Send fields: `on`, `src`, `codec`, `transport`, `kbps`, `host`, `tls` (HTTPS source), `port`, `mount`, `password`, `ttl` (1 … 255),
 `dialnorm`, `dialmode` (`fixed`, `preset`, `agile`), `presets` (four values), `preset` (`A` … `D`).

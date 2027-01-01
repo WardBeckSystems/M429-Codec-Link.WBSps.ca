@@ -88,14 +88,29 @@ fn hop_in(link_number: usize, configuration: &crate::LinkConfiguration, live: bo
     Some(if live { hop } else { hop.idle() })
 }
 
-/// Gives a stream URL without its user, password and query. Why: the SDP is public; a stream key must not show.
-fn url_safe(url: &str) -> String {
+/// Gives a stream URL without its user, password and query. Why: the SDP is public, and so are GET /api/codec and an
+/// error text; a login or a stream key must not show.
+pub(crate) fn url_safe(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
     let rest = rest.split(['?', '#']).next().unwrap_or("");
     let (host, path) = rest.split_once('/').map_or((rest, ""), |(host_part, path_part)| (host_part, path_part));
     let host = host.rsplit_once('@').map_or(host, |(_, host_name)| host_name);
     let path = if path.is_empty() { String::new() } else { format!("/{path}") };
     if scheme.is_empty() { format!("{host}{path}") } else { format!("{scheme}://{host}{path}") }
+}
+
+/// Gives `text` without the login and the key of `url`: the whole URL becomes its safe form, and what is left of its
+/// login or its query is taken out. Why: the HTTP reader names the URL in its errors, and GET /api/codec shows them.
+pub(crate) fn without_login(text: &str, url: &str) -> String {
+    let mut clean = text.replace(url, &url_safe(url));
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let login = authority.rsplit_once('@').map_or("", |(login, _)| login);
+    let query = rest.split_once('?').map_or("", |(_, query)| query);
+    for secret in [login, query].into_iter().chain(login.split(':')).filter(|secret| !secret.is_empty()) {
+        clean = clean.replace(secret, "…");
+    }
+    clean
 }
 
 #[cfg(test)]
@@ -121,6 +136,16 @@ mod tests {
         let hop = super::hop_in(3, &configuration, true).unwrap();
         assert_eq!(hop.inputs, vec![Input::Origin("HTTP stream https://radio.example:8000/live.mp3".into())]);
         assert_eq!(hop.steps[0], "M429 CODEC LINK 3 REMOTE1: stream decode (GStreamer decodebin)");
+    }
+
+    #[test]
+    fn an_error_text_loses_the_login_and_the_key() {
+        let url = "https://user:pw@radio.example:8000/live.mp3?key=secret";
+        assert_eq!(super::without_login(&format!("{url}: status code 401"), url), "https://radio.example:8000/live.mp3: status code 401");
+        // The reader can write the address in another form: the login and the key still go.
+        let clean = super::without_login("https://user:pw@radio.example:8000/live.mp3?key=secret&x=1: refused for user", url);
+        assert!(!clean.contains("pw") && !clean.contains("secret") && !clean.contains("user"), "{clean}");
+        assert_eq!(super::without_login("radio.example: no route", "http://radio.example/live"), "radio.example: no route");
     }
 
     #[test]
