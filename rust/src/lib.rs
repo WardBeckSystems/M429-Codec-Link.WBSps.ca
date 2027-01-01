@@ -9,7 +9,7 @@
 //! multicast, or an HTTP (HyperText Transfer Protocol) source on a streaming server) and a receive side (RTP on a port, or an HTTP stream URL (Uniform Resource Locator) →
 //! the codec → the jitter buffer → the flow `wbs-codec-rx-<n>`, 48 kilohertz stereo).
 //!
-//! - `GET /api/codec`: every link's settings (no password) and counts; what GStreamer lacks.
+//! - `GET /api/codec`: every link's settings (no password, no login of a receive address) and counts; what GStreamer lacks.
 //! - `POST /api/codec` `{"link": n, "name"?, "tx"?: {…}, "rx"?: {…}}`: changes the given fields of link n; the side
 //!   whose settings changed starts again. Saved in codec.json.
 //!
@@ -110,6 +110,10 @@ pub fn status() -> Value {
             reply["n"] = json!(link_index + 1);
             reply["tx"].as_object_mut().map(|transmit_object| transmit_object.remove("password"));
             reply["tx"]["has_password"] = json!(has_password);
+            // A login or a key in the receive address is not given either: only that there is one.
+            let shown = plugin::url_safe(&link.configuration.receive.url);
+            reply["rx"]["has_login"] = json!(shown != link.configuration.receive.url);
+            reply["rx"]["url"] = json!(shown);
             reply["rx"]["flow"] = json!(link::receive_flow(link_index + 1));
             reply["tx"]["stats"] = link::stats_json(&copy_of(&link.transmit_stats));
             reply["rx"]["stats"] = link::stats_json(&copy_of(&link.receive_stats));
@@ -331,7 +335,12 @@ fn set_group(receive: &mut ReceiveConfiguration, body: &Map<String, Value>, name
 fn set_address(receive: &mut ReceiveConfiguration, body: &Map<String, Value>, name: &str) -> Result<(), String> {
     if let Some(value) = text(body, name, 512)? {
         if !(value.is_empty() || value.starts_with("http://") || value.starts_with("https://")) { return Err("rx.url: http:// or https://".into()); }
-        receive.url = value;
+        // GET /api/codec shows the address without its login and key. A page that sends that text back changes nothing,
+        // so the login stays; to take a login out, send an empty address first.
+        let is_shown_form = !receive.url.is_empty() && value.eq_ignore_ascii_case(&plugin::url_safe(&receive.url));
+        if !is_shown_form {
+            receive.url = value;
+        }
     }
     Ok(())
 }
@@ -580,6 +589,25 @@ mod tests {
         assert!(reply["links"][0]["tx"].get("password").is_none());
         assert_eq!(reply["links"][0]["rx"]["flow"], "wbs-codec-rx-1");
         assert!(post(&object_of(r#"{"link": 0}"#)).is_err());
+    }
+
+    /// Link 9 only, off: the login and the key of its receive address stay in the settings and are not given.
+    #[test]
+    fn the_status_never_gives_the_login_of_a_receive_address() {
+        let secret = "https://user:pw@radio.example:8000/live.mp3?key=secret";
+        let reply = post(&object_of(&format!(r#"{{"link": 9, "rx": {{"url": "{secret}"}}}}"#))).unwrap();
+        let receive = &reply["links"][LINKS - 2]["rx"];
+        assert_eq!((receive["url"].as_str(), receive["has_login"].as_bool()), (Some("https://radio.example:8000/live.mp3"), Some(true)));
+        assert!(!status().to_string().contains("pw@") && !status().to_string().contains("key=secret"));
+        // The page sends the address back as it got it (in any case of letters): the login stays.
+        post(&object_of(r#"{"link": 9, "rx": {"url": "https://RADIO.example:8000/live.mp3"}}"#)).unwrap();
+        assert_eq!(store::load(LINKS)[LINKS - 2].receive.url, secret);
+        // Another address takes its place, and an address with no login says so.
+        let reply = post(&object_of(r#"{"link": 9, "rx": {"url": "https://radio.example:8000/other.mp3"}}"#)).unwrap();
+        let receive = &reply["links"][LINKS - 2]["rx"];
+        assert_eq!((receive["url"].as_str(), receive["has_login"].as_bool()), (Some("https://radio.example:8000/other.mp3"), Some(false)));
+        assert_eq!(store::load(LINKS)[LINKS - 2].receive.url, "https://radio.example:8000/other.mp3");
+        post(&object_of(r#"{"link": 9, "rx": {"url": ""}}"#)).unwrap();
     }
 
     /// Link 10 only, both sides off: nothing is sent and no thread starts. A test keeps its settings file in a folder of

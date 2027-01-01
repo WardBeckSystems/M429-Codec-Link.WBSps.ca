@@ -230,7 +230,7 @@ pub(crate) fn http_source(url: String, out: SyncSender<(Vec<u8>, Instant)>, stop
                         }
                     }
                 }
-                Err(error) => *last_error.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = format!("{url}: {error}"),
+                Err(error) => *last_error.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = crate::plugin::without_login(&format!("{url}: {error}"), &url),
             }
             for _ in 0..20 {
                 if stop.load(Ordering::Relaxed) {
